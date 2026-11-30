@@ -201,6 +201,64 @@ Dictionary<TValue, HashSet<int>> lookup;  // for local search and the client's i
 - The full row is sent when a row is created, when a row is given to a client, and on join or reconnect.
 - Only the changed parameters are sent when a row is updated.
 
+### Message catalog
+Every module message is one `SyncedListMessage` envelope (section 7, "Networking library and project"): `ListId` says which list (`0` = Router), `Type` says which module message, and `Payload` holds the data, written and read with NetCom's `Converter`. `Type` is a `byte` enum (`MessageType`).
+
+| # | `Type` | Direction | Payload | Used for |
+| --- | --- | --- | --- | --- |
+| 1 | `Hello` | client → server, list id `0` | client identity (**Open**, section 12) | right after connecting |
+| 2 | `Join` | client → server, list id `0` | `[int listId]` | a `SyncedListClient` component enables |
+| 3 | `Leave` | client → server, list id `0` | `[int listId]` | the component is destroyed |
+| 4 | `RowsAdded` | server → client | `[int rowCount]`, then per row `[int key]` and every synced field's value in the fixed order (no names) | row created, give row, full send |
+| 5 | `FieldsChanged` | server → client | see below | value changes |
+| 6 | `RowsRemoved` | server → client | `[int count]`, then `[int key]` each | removed for all, take row (the client doesn't need to know which) |
+| 7 | `FullSendBegin` | server → client | `[int rowCount]` | join or reconnect: the client clears its list for that list id |
+| 8 | `FullSendEnd` | server → client | none | the client checks it got `rowCount` rows, then rebuilds its order |
+| 9 | `Perform` | server → client | `[int actionId][int rowKey][args]` | an action that isn't only data (e.g. the detection queue's vehicle action, run once on the requester) |
+| 10 | `Request` | client → server | `[int actionId][int rowKey][args]` | a request (section 7, "Requests") |
+| 11 | `DeclareFields` | client → server | the same body as `FieldsChanged` | a saved declaration changing values; the server sets that client's overrides, not the master list |
+| 12 | `DeclareRemove` | client → server | `[int count]`, then `[int key]` each | saved "remove for me" |
+| 13 | `ResendAll` | client → server | none | the client knows it's out of step and asks for a full send (section 12, "Recovering from a lost message") |
+
+**`FieldsChanged`: the generic field change.** One message type for every list, row type and field. One message can carry many rows and many fields per row:
+```
+[int rowCount]
+  per row:   [int rowKey] [byte fieldCount]
+    per field: [string fieldName] [value]
+```
+Example: row 5 changed `IsPinned` and `Distance`, row 8 changed `Distance`, in one message:
+```
+2 | 5 | 2 | "IsPinned" true | "Distance" 120.5 | 8 | 1 | "Distance" 80.0
+```
+- The field's type is never sent. The receiving list knows its row type, so the name gives the cached `FieldInfo`, its type tells the section 4 `switch` how to read the value, and the value is applied with `SetValue` (lookups, order and `FieldChanged` stay correct).
+- An unknown field name: the reader can't skip the value (values have no length in front), so it drops the whole message, with a log in debug builds. It can't happen with one project build.
+- A row key the client doesn't hold: that row's change is ignored (the row may have just been taken from it).
+- **Batching:** changes made through `SetValue` are collected and sent once per frame (in `LateUpdate`), so every change from one frame goes out together. The server splits a batch into several messages so each stays under a size budget (about 1500 bytes; the exact number is part of section 12, "Message sizes"). Each message is complete on its own.
+- A perform whose effect is only data is sent as `FieldsChanged` (or `RowsAdded` / `RowsRemoved`), so clients apply all data the same way, whatever caused it. `Perform` is only for side effects that aren't row data.
+- **Action ids** are a 32-bit FNV-1a hash of the action's name, like list ids; the server throws at startup if two actions of one list give the same id.
+- The row count in `FullSendBegin` lets a client notice a lost row and send `ResendAll`.
+
+Sketch of the receiving side (names like `Converter.ReadInt` stand for NetCom's real `Converter` methods):
+```csharp
+void ReadFieldsChanged(byte[] p)
+{
+    int i = 0;
+    int rowCount = Converter.ReadInt(p, ref i);
+    for (int r = 0; r < rowCount; r++)
+    {
+        int key        = Converter.ReadInt(p, ref i);
+        int fieldCount = Converter.ReadByte(p, ref i);
+        for (int f = 0; f < fieldCount; f++)
+        {
+            string name     = Converter.ReadString(p, ref i);          // "IsPinned"
+            FieldInfo field = fieldsByName[name];                      // cached at startup
+            object value    = Values.Read(p, ref i, field.FieldType);  // the section 4 switch
+            SetValue(key, field, value);
+        }
+    }
+}
+```
+
 ### Client identity
 - The server identifies the sender from the network layer (the sender IP comes with every message), never from data the client writes into a message.
 - The module uses its own **client id**, kept across reconnects, in case several clients share a machine or an IP changes. The transport only knows connection ids; the server Router maps a connection id to a client id using the **hello** the client sends on Router id `0` right after connecting. What the hello carries is **Open** (section 12).
@@ -397,7 +455,8 @@ One project's implementation, used as a test case for the module, **not** its bl
 - **What the hello carries** so the server Router can recognize a returning client (section 7, Client identity). NetCom's port changes on every reconnect, and several clients can share a machine.
 - **Field value serialization: the byte level** (Amir's proposal, not approved; updated Nov 30, 2026 to the reflection decision in section 4 and to use NetCom's `Converter`).
   - **Bytes are written and read with NetCom's `Converter`** (its typed methods with `(byte[] data, ref int index)`), which is already reflection-free and garbage-less. The module writes no byte utility of its own. Strings use `Converter`'s format (UTF-16 with a 4-byte length).
-  - **Messages:** a partial update is `[row key][field count]` then `[name][value]` per changed field; the receiver finds each field by name and applies it through `SetValue`. A full row writes every synced field in a fixed order; the receiver creates `new TRow()`, fills each field, then `Add`s it. The fixed order must be sorted (e.g. by name), because reflection's `GetFields` doesn't guarantee an order.
+  - **Messages:** the layouts are decided in section 7, "Message catalog". A full row (`RowsAdded`) writes every synced field in a fixed order; the receiver creates `new TRow()`, fills each field, then `Add`s it. The fixed order must be sorted (e.g. by name), because reflection's `GetFields` doesn't guarantee an order.
+- **The `args` layout of `Request` and `Perform`** (section 7, "Message catalog"): how a list implementation declares an action's arguments and how they are written. Not decided.
   - **Cost accepted:** reading a field name allocates a small `string` per field per message (looking fields up by raw bytes would avoid it, later and inside the module).
 - **Which public fields of a row class are synced.** Opinion: every public instance field, and a `[NotSynced]` attribute excludes one. Alternative: only fields marked `[SyncedField]`.
 - **Whether a field handle also carries its row type** (`SyncedField<DetectionRowData, bool>` instead of `SyncedField<bool>`), so passing a handle to another row type's list doesn't compile. Today that mistake throws at runtime. Opinion: yes; it costs nothing in the declaration line, which already names the row type.
