@@ -196,6 +196,7 @@ Dictionary<TValue, HashSet<int>> lookup;  // for local search and the client's i
 ### Who receives a message
 - The server alone decides: the sender only, all clients, a group, one client, or everyone except the sender.
 - One shared rule decides recipients, whatever caused the send: a client request, an input, or a timer.
+- **First version (level 1, section 10):** recipients are always every client that joined the list. A `Perform` (side effects only) can still go to one client, e.g. the requester. The recipient API, groups and per-action recipient rules are designed with level 2.
 
 ### Messages
 - The full row is sent when a row is created, when a row is given to a client, and on join or reconnect.
@@ -216,8 +217,8 @@ Every module message is one `SyncedListMessage` envelope (section 7, "Networking
 | 8 | `FullSendEnd` | server → client | none | the client checks it got `rowCount` rows, then rebuilds its order |
 | 9 | `Perform` | server → client | `[int actionId][int rowKey][args]` | an action that isn't only data (e.g. the detection queue's vehicle action, run once on the requester) |
 | 10 | `Request` | client → server | `[int actionId][int rowKey][args]` | a request (section 7, "Requests") |
-| 11 | `DeclareFields` | client → server | the same body as `FieldsChanged` | a saved declaration changing values; the server sets that client's overrides, not the master list |
-| 12 | `DeclareRemove` | client → server | `[int count]`, then `[int key]` each | saved "remove for me" |
+| 11 | `DeclareFields` | client → server | the same body as `FieldsChanged` | a saved declaration changing values; the server sets that client's overrides, not the master list (level 2, **Parked**) |
+| 12 | `DeclareRemove` | client → server | `[int count]`, then `[int key]` each | saved "remove for me" (level 2, **Parked**) |
 | 13 | `ResendAll` | client → server | none | the client knows it's out of step and asks for a full send (section 12, "Recovering from a lost message") |
 
 **`FieldsChanged`: the generic field change.** One message type for every list, row type and field. One message can carry many rows and many fields per row:
@@ -375,6 +376,7 @@ public interface IClientTransport
 ### Levels (derived automatically, no manual setting)
 - **Level 1:** the list has no saved declarations and the server never sends list changes to fewer than all clients. The server keeps only the master list.
 - **Level 2:** the list has saved declarations, or the server can send list changes to fewer than all clients. The module automatically creates client reconnection data for each client and wires the networking.
+- **The first version builds level 1 only** (decided Nov 30, 2026). Every client that joined a list gets every row and every change, so every client has the same rows and the same values. Each client still does its own local view: search, filter, sort, top N. Level 2 is **Parked** (section 12): per-client rows (`heldKeys`, give row / take row, rows created for some clients, "remove for me") and per-client values (saved declarations that change values, overrides). The level 2 design stays in this document for later.
 
 ### Where overrides come from
 1. **Saved declarations from a client**, for that client only.
@@ -468,6 +470,7 @@ One project's implementation, used as a test case for the module, **not** its bl
 - The exact form of `FieldOverrides`.
 
 ### Parked
+- **Level 2** (section 10, "Levels"): per-client rows and per-client values, and with them `DeclareFields` / `DeclareRemove` (section 7, "Message catalog"), client reconnection data, the recipient API and groups. The first version builds level 1 only.
 - **Saved declaration racing a server change during a crash:** the server clears a client's override as part of a change to all, and the client crashes before it can react and restore it, so after reconnect it shows the server's value. Rare; revisit after the project is done. Fix ideas: don't clear overrides on fields where the client may react, or have the client re-run its reactions over the full send on reconnect.
 - Optimistic actions (act at once, roll back on rejection).
 - An explicit rejection message for requests.
