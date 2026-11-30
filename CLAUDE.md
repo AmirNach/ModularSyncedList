@@ -27,4 +27,4 @@ The team's networking library is **NetCom** (namespace `NetCom`; reference copy 
   - Callbacks and connect/disconnect events arrive on Unity's main thread through `NetworkDispatcher`.
 - Limits to design around (see `concept.md` section 7):
   - TCP data has no length framing. Each read is parsed as whole messages, and a message split across reads is dropped. Receive buffers are 2048 bytes on the server and 100000 on the client.
-  - `NetMessage`'s default `ToBytes` / `ToMessage` use reflection. The module's messages override both, because the module writes its own payload layout. (The module itself uses cached reflection for row fields; see `concept.md` section 4.)
+  - `NetMessage`'s default `ToBytes` / `ToMessage` use reflection. The module's envelope keeps NetCom's default `ToBytes` / `ToMessage`; NetCom's own reflection is accepted as is. (The module itself uses cached reflection for row fields; see `concept.md` section 4.)

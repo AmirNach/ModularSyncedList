@@ -114,11 +114,11 @@ This document is the single source of truth for the Modular Synced List design. 
 - If profiling ever shows a hot spot, the module can switch its internals (e.g. to delegates) without any list implementation changing, because the public API takes handles and names.
 
 ### Field values as bytes
-- The module writes and reads a field's value by the field's type, in one central place: a `switch` over built-in types (`int`, `float`, `double`, `long`, `bool`, `string` as UTF-8, `Vector3`, enums as `int`, …). No serializer is declared per field.
+- The module writes and reads a field's value by the field's type, in one central place: a `switch` over built-in types (`int`, `float`, `double`, `long`, `bool`, `string` in NetCom's `Converter` format, `Vector3`, enums as `int`, …). No serializer is declared per field.
 - For a custom type, the list implementation registers an `IValueSerializer<T>` (`Write(writer, value)`, `Read(reader)`) once at startup. At startup the module throws if a synced field's type has neither a built-in nor a registered serializer.
 - Field types are never sent: server and clients build from the same project, so the list id gives the row type and the field name gives the field and its type.
 - A brand-new row from a full send (create, give row, join, reconnect) is filled through `FieldInfo` before it is added, since it isn't in the list yet. A partial update of an existing row is applied through the list's `SetValue`, so lookups, order and `FieldChanged` stay correct.
-- The byte layout, `ByteWriter` / `ByteReader` and the message layout are Amir's proposal (section 12, "Field value serialization").
+- Bytes are written with NetCom's `Converter`; the message layout is Amir's proposal (section 12, "Field value serialization").
 
 ### Internal row key
 - Lesson from the detection queue: the detection id was both a displayed parameter and the server's dictionary key. Identity must not be row data.
@@ -211,7 +211,7 @@ Dictionary<TValue, HashSet<int>> lookup;  // for local search and the client's i
   - A message is a `NetMessage` subclass marked `[MessageID(uint)]`. Every message starts with that 4-byte id, and ids are global across the project.
   - Server: `NetworkServerManager` sends to one client (`SendReliable(msg, IPEndPoint)`) or to all (`SendReliableToAll`), and gives the sender's `IPEndPoint` with every message (`Subscribe<T>(Action<T, IPEndPoint>)`). It raises `OnClientConnect` / `OnClientDisconnect`.
   - Client: `NetworkClientManager` sends to the server (`SendReliable(msg)`) and receives with `Subscribe<T>(Action<T>)`.
-  - The module's messages override `ToBytes` / `ToMessage` instead of using NetCom's reflection-based default, because the module writes its own payload layout (section 4, "Field values as bytes").
+  - All module traffic uses one envelope, `SyncedListMessage : NetMessage` (`ListId`, `Type`, `Payload` as `byte[]`). It keeps NetCom's default `ToBytes` / `ToMessage`; the module writes only the payload bytes, with `Converter`. NetCom's reflection is part of NetCom and accepted as is; the module adds no reflection on the networking side.
 - NetCom's TCP has no length framing: each read is parsed as whole messages, and a message split across two reads is dropped. Receive buffers are 2048 bytes on the server and 100000 on the client. Message sizes must be designed around this (section 12).
 - The module depends on no networking library. It talks to a **transport** (below). The NetCom adapter implements it; an in-process loopback transport implements it for tests.
 
@@ -395,10 +395,10 @@ One project's implementation, used as a test case for the module, **not** its bl
 - **Message sizes under NetCom's missing framing.** A full send of many rows can be split across reads and dropped. Proposal: send each row as its own small message, keep client messages well under 2048 bytes, and measure a large full send over real NetCom early.
 - **Recovering from a lost message.** The transport can lose a message without notice (section 7, Transport). How a client or the server notices it is out of step, and how it gets back in sync (for example the client asking for a full send), is not decided.
 - **What the hello carries** so the server Router can recognize a returning client (section 7, Client identity). NetCom's port changes on every reconnect, and several clients can share a machine.
-- **Field value serialization: the byte level** (Amir's proposal, not approved; updated Nov 30, 2026 to the reflection decision in section 4, which replaced the per-field getter, setter and serializer parts of the original proposal).
-  - **`ByteWriter` / `ByteReader`:** one reusable buffer per Router, reset before each message, so sending allocates nothing (unlike NetCom's `Converter`, which builds a new `List<byte>` each time). Numbers are written with bit shifts in a fixed byte order (little-endian). `ByteReader` throws if it runs past the end, so a cut-off message fails loudly.
+- **Field value serialization: the byte level** (Amir's proposal, not approved; updated Nov 30, 2026 to the reflection decision in section 4 and to use NetCom's `Converter`).
+  - **Bytes are written and read with NetCom's `Converter`** (its typed methods with `(byte[] data, ref int index)`), which is already reflection-free and garbage-less. The module writes no byte utility of its own. Strings use `Converter`'s format (UTF-16 with a 4-byte length).
   - **Messages:** a partial update is `[row key][field count]` then `[name][value]` per changed field; the receiver finds each field by name and applies it through `SetValue`. A full row writes every synced field in a fixed order; the receiver creates `new TRow()`, fills each field, then `Add`s it. The fixed order must be sorted (e.g. by name), because reflection's `GetFields` doesn't guarantee an order.
-  - **Costs accepted:** reading a field name allocates a small `string` per field per message (looking fields up by raw bytes would avoid it, later and inside the module). NetCom still uses reflection once per received message (`Activator.CreateInstance` and the `[MessageID]` attribute lookup), which we can't change; batching several module messages into one envelope reduces it.
+  - **Cost accepted:** reading a field name allocates a small `string` per field per message (looking fields up by raw bytes would avoid it, later and inside the module).
 - **Which public fields of a row class are synced.** Opinion: every public instance field, and a `[NotSynced]` attribute excludes one. Alternative: only fields marked `[SyncedField]`.
 - **Whether a field handle also carries its row type** (`SyncedField<DetectionRowData, bool>` instead of `SyncedField<bool>`), so passing a handle to another row type's list doesn't compile. Today that mistake throws at runtime. Opinion: yes; it costs nothing in the declaration line, which already names the row type.
 - **`FieldChanged` values** (topic 4): old and new values as `object` (boxing is accepted, section 4) or a typed event per handle.

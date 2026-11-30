@@ -36,11 +36,11 @@ Each topic ends as a decision written into `concept.md` §7 (or §12 **Open** if
 
 ### What to read
 - `concept.md` §1–2 (what it is, terms), §3 (principles), §7 (actions, NetCom, several lists, threading), §12 (your Open items).
-- From §4 you only need: fields are identified by **name**, and the module reads and writes row fields with **cached reflection** (decided Nov 30, 2026; builds use Mono). "Field values as bytes" in §4 says what's decided about serialization; your `ByteWriter` / `ByteReader` and message layout are still your proposal in §12, updated to fit.
+- From §4 you only need: fields are identified by **name**, and the module reads and writes row fields with **cached reflection** (decided Nov 30, 2026; builds use Mono). "Field values as bytes" in §4 says what's decided about serialization; your message layout (using NetCom's `Converter`) is still your proposal in §12, updated to fit.
 - You can skip §8 (toggle group) and §10–11 for now.
 
 ### Not yours for now
-- **Which value types exist and how a field's value is found.** That's fields (Ariel, §4). The byte level (`ByteWriter` / `ByteReader`, byte order, message layout) is yours.
+- **Which value types exist and how a field's value is found.** That's fields (Ariel, §4). The message layout (using NetCom's `Converter`) is yours.
 - Anything inside `Assets/ModularSyncedList/Core/`.
 
 ---
