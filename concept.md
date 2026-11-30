@@ -1,6 +1,6 @@
 # Modular Synced List: Concept
 
-Last updated: Nov 26, 2026 · Status: design in progress, no code yet
+Last updated: Nov 30, 2026 · Status: design in progress, no code yet
 
 This document is the single source of truth for the Modular Synced List design. Everyone working on the project, people and AI assistants alike, reads it before design or code work and updates it when a decision is made. Sections marked **Open** or **Parked** are not decided; everything else is.
 
@@ -37,9 +37,9 @@ This document is the single source of truth for the Modular Synced List design. 
 | Internal row key | A unique `int` used only by the module to identify a row, unrelated to any row data |
 | Input | Something an outside system sends to the server. It may create a row, change rows, or do nothing. It is not a row and is not stored |
 | Input handler | The step that matches an input against existing rows and decides: create a row, update matched rows, or ignore. Can run on the server, on a client, or both |
-| Field | One parameter of a row type, declared once by the list implementation (name, value getter, value setter). The declaration gives a typed handle, `Field<TRow, TValue>`, used everywhere the module needs that parameter |
-| FieldList | All fields of one row type (`FieldList<TRow>`). It creates the field handles and finds a field by its name |
-| IField | The interface every `Field<TRow, …>` of one row type shares (`IField<TRow>`), so the module can hold and loop over fields of different value types together |
+| Field | One public field of a row class that the module syncs (e.g. `IsPinned` on `DetectionRowData`). The module finds a row type's fields with reflection, once, at startup |
+| Field handle | A typed handle to one field, `SyncedField<TValue>` (e.g. `SyncedField<bool>` for `IsPinned`), declared once by the list implementation. Module calls that name a field take its handle, so a value of the wrong type doesn't compile |
+| Value serializer | Writes and reads one value type as bytes (`IValueSerializer<T>`). The module has built-ins for common types; a list implementation registers its own for custom types |
 | Client declaration | A local client action: done at once by that client only, then reported to the server without waiting. Other clients never perform it. Either **saved** or **unsaved** |
 | Client request | A synced client action: it happens only when a perform message arrives, on the clients the server chooses (possibly only the requester) |
 | Perform message | The server's message telling clients to carry out an action |
@@ -83,26 +83,42 @@ This document is the single source of truth for the Modular Synced List design. 
 - The module never reads row parameters directly. It calls functions the list implementation supplies, such as a compare function for sorting. The score and its scale belong to the list implementation.
 
 ### Fields
-- No reflection, anywhere in the module.
-- `TRow` is the row class (e.g. `DetectionRowData`); `TValue` is one field's type (e.g. `bool` for `IsPinned`).
-- The list implementation declares each field of a row type once, in a static class, with one line per field: its name, a **value getter** and a **value setter**. The getter and setter are delegates that know that one field on that one row type; they replace reflection.
+- **The module reads and writes fields with reflection, cached, inside the module only.** This replaces the earlier "no reflection" decision (Nov 30, 2026). Builds use **Mono**.
+- **Why:** the module exists so new lists are quick to build (section 1). Without reflection, every field needed a getter lambda, a setter lambda and a serializer, and the module needed generic plumbing to hold them (`Field<TRow, TValue>`, `IField<TRow>`, `FieldList<TRow>`). Reflection removes all of that, and its cost is too small to matter at our scale.
+- **What is cached and what isn't:**
+  - **Once, at startup:** the module scans the row class and keeps a `FieldInfo` per field, in a `Dictionary<string, FieldInfo>` per row type. This is the slow part of reflection (about a millisecond for a class with many fields), and it never runs again.
+  - **Every time a field is read or written:** `fieldInfo.GetValue(row)` / `fieldInfo.SetValue(row, value)`, roughly 50–150 ns each on Mono, against 1–5 ns for direct code. It runs only when something actually happens, never per frame.
+  - Scale check: 500 field changes per second cost about 0.075 ms per second. A full send of 200 rows × 10 fields on join is about 2,000 reads, roughly 0.3 ms, once.
+- **Boxing is accepted.** Reading or writing a `bool` or `float` through `FieldInfo` boxes it (about 24 bytes per value). 500 changes per second is about 12 KB of garbage per second, which Unity's GC doesn't notice.
+- **Sorting never uses reflection.** The compare function is the list implementation's own code (`a.Distance.CompareTo(b.Distance)`), the hottest path, and reads fields directly.
+- **Field handles keep compile-time type safety.** `TRow` is the row class (e.g. `DetectionRowData`); `TValue` is one field's type (e.g. `bool` for `IsPinned`). The list implementation declares one handle per field it uses in code, once, in a static class:
   ```csharp
   public static class DetectionFields
   {
-      public static FieldList<DetectionRowData> All = new FieldList<DetectionRowData>();
-
-      public static Field<DetectionRowData, bool> IsPinned =
-          All.Add(nameof(DetectionRowData.IsPinned), row => row.IsPinned, (row, value) => row.IsPinned = value);
+      public static SyncedField<bool> IsPinned = SyncedField<bool>.Find<DetectionRowData>(nameof(DetectionRowData.IsPinned));
+      public static SyncedField<float> Distance = SyncedField<float>.Find<DetectionRowData>(nameof(DetectionRowData.Distance));
   }
   ```
-- `FieldList.Add` creates the handle (`Field<TRow, TValue>`) and returns it. The static class makes the server's list and every client's list use the same handles.
-- On the handle, `GetValue(row)` is public; `SetValue(row, value)` is `internal`, so only the module can change a field and lookups and order always stay correct.
-- The handle is used everywhere afterwards: lookups (`AddLookup(EntityId)`), overrides, `Set(key, IsPinned, true)` (type-checked), `Find(EntityId, 42)`.
-- **Fields are identified by name only, with no numeric ids.** The name comes from `nameof(...)`, so it is compile-checked and not reflection. It is what travels in partial updates (e.g. `[row 5] ["IsPinned"] [true]`) and keys per-field storage (lookups, `FieldOverrides`), so messages, logs and the debugger are readable. `FieldList` finds a field with `GetByName`, and `Add` throws if two fields of one row type have the same name.
-- Cost accepted: messages are about twice the size for small updates. Switching to numeric ids later would be internal to the module; no list implementation would change.
-- The module holds fields of different value types together through `IField<TRow>` (name, and later the methods to write and read a value as bytes), for example to send a full row or to apply a received change. How values become bytes is **Open** (section 12, "Field value serialization").
-- Only the list implementation declares fields. The module has no fields of its own.
-- Declarations are hand-written for now. A compile-time source generator (still no runtime reflection) can be added later if declaring them gets tedious.
+  - `Find` uses reflection **once, at startup**: it looks up the `FieldInfo` and checks that the field exists and really has type `TValue`. If not, it **throws when the scene starts**, not later when some rare line runs.
+  - A handle holds only the field's name, its cached `FieldInfo` and its type.
+  - Every use is checked by the compiler, because the handle carries the value type:
+    ```csharp
+    list.SetValue(5, DetectionFields.IsPinned, true);    // compiles
+    list.SetValue(5, DetectionFields.IsPinned, 3.7f);    // doesn't compile: IsPinned is a SyncedField<bool>
+    ```
+- The handle is used everywhere a field is named: lookups (`AddLookup(DetectionFields.EntityId)`), overrides, `SetValue(key, IsPinned, true)`, `Find(EntityId, 42)`, `FieldChanged`.
+- A handle has no public way to write a value. Changes go through the list's `SetValue`, so lookups and order always stay correct.
+- **Fields are identified by name only, with no numeric ids.** The name comes from `nameof(...)`, so it is compile-checked. It is what travels in partial updates (e.g. `[row 5] ["IsPinned"] [true]`) and keys per-field storage (lookups, `FieldOverrides`), so messages, logs and the debugger are readable. Cost accepted: messages are about twice the size for small updates.
+- Only the list implementation declares fields; the module has no fields of its own. Module code never names a list implementation's types (no `DetectionFields` inside the module); it only uses the handles it is given.
+- Every row class needs a public parameterless constructor, so the module can create a row from a full send.
+- If profiling ever shows a hot spot, the module can switch its internals (e.g. to delegates) without any list implementation changing, because the public API takes handles and names.
+
+### Field values as bytes
+- The module writes and reads a field's value by the field's type, in one central place: a `switch` over built-in types (`int`, `float`, `double`, `long`, `bool`, `string` as UTF-8, `Vector3`, enums as `int`, …). No serializer is declared per field.
+- For a custom type, the list implementation registers an `IValueSerializer<T>` (`Write(writer, value)`, `Read(reader)`) once at startup. At startup the module throws if a synced field's type has neither a built-in nor a registered serializer.
+- Field types are never sent: server and clients build from the same project, so the list id gives the row type and the field name gives the field and its type.
+- A brand-new row from a full send (create, give row, join, reconnect) is filled through `FieldInfo` before it is added, since it isn't in the list yet. A partial update of an existing row is applied through the list's `SetValue`, so lookups, order and `FieldChanged` stay correct.
+- The byte layout, `ByteWriter` / `ByteReader` and the message layout are Amir's proposal (section 12, "Field value serialization").
 
 ### Internal row key
 - Lesson from the detection queue: the detection id was both a displayed parameter and the server's dictionary key. Identity must not be row data.
@@ -112,9 +128,9 @@ This document is the single source of truth for the Modular Synced List design. 
 ### Shared bookkeeping
 - Filtering, sorting and data management are shared code used by both the server and the client.
 - All bookkeeping is written once in the module: adding, removing, moving a key in a lookup when an indexed parameter changes, re-sorting.
-- Every change goes through the module (`Add`, `Remove`, `Set`), never by editing a row object directly, so lookups and order stay correct.
+- Every change goes through the module (`Add`, `Remove`, `SetValue`), never by editing a row object directly, so lookups and order stay correct.
 - Lookups map a parameter value to a `HashSet<int>` of keys, so a value can belong to one row or several. A lookup can be added on any field, including a `bool` (e.g. `Find(IsPinned, true)`).
-- `Set` raises `FieldChanged(key, field, old, new)` only when the value actually changes (principle 6), and only after the lookups are updated. It is shaped so an origin (local declaration, server perform, correction) can be added later.
+- `SetValue` raises `FieldChanged(key, field, old, new)` only when the value actually changes (principle 6), and only after the lookups are updated. It is shaped so an origin (local declaration, server perform, correction) can be added later.
 - Sending to the server belongs to the action, never to a `FieldChanged` listener. A listener can't tell a server change from a local one, or which action caused it (principle 3).
 - One action can make several changes; they are sent and applied in order.
 
@@ -195,7 +211,7 @@ Dictionary<TValue, HashSet<int>> lookup;  // for local search and the client's i
   - A message is a `NetMessage` subclass marked `[MessageID(uint)]`. Every message starts with that 4-byte id, and ids are global across the project.
   - Server: `NetworkServerManager` sends to one client (`SendReliable(msg, IPEndPoint)`) or to all (`SendReliableToAll`), and gives the sender's `IPEndPoint` with every message (`Subscribe<T>(Action<T, IPEndPoint>)`). It raises `OnClientConnect` / `OnClientDisconnect`.
   - Client: `NetworkClientManager` sends to the server (`SendReliable(msg)`) and receives with `Subscribe<T>(Action<T>)`.
-  - The module's messages override `ToBytes` / `ToMessage` instead of using NetCom's reflection-based default (section 4: no reflection).
+  - The module's messages override `ToBytes` / `ToMessage` instead of using NetCom's reflection-based default, because the module writes its own payload layout (section 4, "Field values as bytes").
 - NetCom's TCP has no length framing: each read is parsed as whole messages, and a message split across two reads is dropped. Receive buffers are 2048 bytes on the server and 100000 on the client. Message sizes must be designed around this (section 12).
 - The module depends on no networking library. It talks to a **transport** (below). The NetCom adapter implements it; an in-process loopback transport implements it for tests.
 
@@ -242,7 +258,7 @@ public interface IClientTransport
 
 ### Threading
 - NetCom delivers every message, and its connect and disconnect events, on Unity's main thread: `NetworkDispatcher` queues them and runs them one at a time in `Update`. So two input handlers never run at once.
-- The module is single-threaded on the main thread: every call (`SubmitInput`, `Add`, `Remove`, `Set`, sorting, UI reads) comes from it. No queue and no locks, so inputs get no extra delay.
+- The module is single-threaded on the main thread: every call (`SubmitInput`, `Add`, `Remove`, `SetValue`, sorting, UI reads) comes from it. No queue and no locks, so inputs get no extra delay.
 - In debug builds every module call checks that it runs on the main thread and throws a clear error if not.
 
 ---
@@ -263,9 +279,9 @@ public interface IClientTransport
   1. The toggle tells the group "row 7 clicked". Nothing visual changes.
   2. The group reads what's selected and applies its rule: unselect row 3 (`IsPinned = false`), then select row 7 (`IsPinned = true`), in order.
   3. The action runs as a request or a declaration.
-  4. The perform calls `Set`, `Set` raises `FieldChanged`, and the group tells the toggles of rows 3 and 7 what to show.
+  4. The perform calls `SetValue`, `SetValue` raises `FieldChanged`, and the group tells the toggles of rows 3 and 7 what to show.
 - Every client goes through the same perform path.
-- The toggle group is built after the core, on top of fields, `Set`, lookups and `FieldChanged`.
+- The toggle group is built after the core, on top of fields, `SetValue`, lookups and `FieldChanged`.
 
 ---
 
@@ -379,16 +395,13 @@ One project's implementation, used as a test case for the module, **not** its bl
 - **Message sizes under NetCom's missing framing.** A full send of many rows can be split across reads and dropped. Proposal: send each row as its own small message, keep client messages well under 2048 bytes, and measure a large full send over real NetCom early.
 - **Recovering from a lost message.** The transport can lose a message without notice (section 7, Transport). How a client or the server notices it is out of step, and how it gets back in sync (for example the client asking for a full send), is not decided.
 - **What the hello carries** so the server Router can recognize a returning client (section 7, Client identity). NetCom's port changes on every reconnect, and several clients can share a machine.
-- **Field value serialization** (Amir's proposal, not approved; it extends Ariel's fields in section 4). Goal: no reflection and no boxing in the hot path, and it works on IL2CPP builds (so no `Expression.Compile`). Field types are never sent: server and clients compile the same field declarations, so the list id gives the `FieldList<TRow>`, the field name gives the `Field<TRow, TValue>`, and that object knows its type.
+- **Field value serialization: the byte level** (Amir's proposal, not approved; updated Nov 30, 2026 to the reflection decision in section 4, which replaced the per-field getter, setter and serializer parts of the original proposal).
   - **`ByteWriter` / `ByteReader`:** one reusable buffer per Router, reset before each message, so sending allocates nothing (unlike NetCom's `Converter`, which builds a new `List<byte>` each time). Numbers are written with bit shifts in a fixed byte order (little-endian). `ByteReader` throws if it runs past the end, so a cut-off message fails loudly.
-  - **`IValueSerializer<T>`** (`Write(writer, value)`, `Read(reader)`): one small class per value type. The module ships built-ins (`int`, `float`, `double`, `long`, `bool`, `string` as UTF-8, `Vector3`, ...). The default for a type is a static field, `DefaultSerializer<T>.Instance`, filled for every built-in at startup: a field read, not a lookup by `Type`, and every built-in is named in code so IL2CPP keeps it. An enum field passes two delegates, e.g. `new EnumSerializer<Status>(v => (int)v, i => (Status)i)`, to avoid boxing.
-  - **`Field<TRow, TValue>`** holds its getter, setter, serializer and its name already encoded as UTF-8 (once, at declaration). Through `IField<TRow>` the module calls, without knowing the type:
-    - `WriteValue(row, writer)`: for partial updates and full rows.
-    - `ReadInto(row, reader)`: fills a brand-new row through the setter (create, give row, join, reconnect); the row isn't in the list yet, so there's nothing to keep in step.
-    - `ReadAndSet(key, reader, list)`: changes an existing row through the normal `Set`, so lookups, order and `FieldChanged` stay correct.
-  - **`FieldList.Add`** has two overloads: one picks the built-in serializer for the value type; the other takes a custom `IValueSerializer<TValue>` for the list implementation's own types. `Add` throws at startup if a type has no serializer, or if two fields share a name.
-  - **Messages:** a partial update is `[row key][field count]` then `[name][value]` per changed field; the receiver loops `fields.GetByName(name).ReadAndSet(key, reader, list)`. A full row writes every field in `FieldList` order; the receiver creates `new TRow()`, calls `ReadInto` per field, then `Add`s it. So every row class needs a public parameterless constructor.
+  - **Messages:** a partial update is `[row key][field count]` then `[name][value]` per changed field; the receiver finds each field by name and applies it through `SetValue`. A full row writes every synced field in a fixed order; the receiver creates `new TRow()`, fills each field, then `Add`s it. The fixed order must be sorted (e.g. by name), because reflection's `GetFields` doesn't guarantee an order.
   - **Costs accepted:** reading a field name allocates a small `string` per field per message (looking fields up by raw bytes would avoid it, later and inside the module). NetCom still uses reflection once per received message (`Activator.CreateInstance` and the `[MessageID]` attribute lookup), which we can't change; batching several module messages into one envelope reduces it.
+- **Which public fields of a row class are synced.** Opinion: every public instance field, and a `[NotSynced]` attribute excludes one. Alternative: only fields marked `[SyncedField]`.
+- **Whether a field handle also carries its row type** (`SyncedField<DetectionRowData, bool>` instead of `SyncedField<bool>`), so passing a handle to another row type's list doesn't compile. Today that mistake throws at runtime. Opinion: yes; it costs nothing in the declaration line, which already names the row type.
+- **`FieldChanged` values** (topic 4): old and new values as `object` (boxing is accepted, section 4) or a typed event per handle.
 
 ### Left for implementation
 - How a client gets a key for a row it creates (wait for the server, or a temporary key).

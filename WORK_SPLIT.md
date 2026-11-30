@@ -13,7 +13,7 @@ How the two of us work on ModularSyncedList in parallel without getting in each 
 | | Ariel | Amir |
 | --- | --- | --- |
 | Area | **Core data** | **Networking** |
-| What | The list class and internal row key; `Add` / `Remove` / `Set` and `FieldChanged`; lookups and `Find`; the derived `order`; fields (`Field`, `FieldList`, `IField`) | The transport and its NetCom adapter; the loopback transport for tests; the module's message envelope; NetCom's limits; the Router and routing several lists |
+| What | The list class and internal row key; `Add` / `Remove` / `SetValue` and `FieldChanged`; lookups and `Find`; the derived `order`; fields (cached reflection, `SyncedField<T>` handles, value serializers) | The transport and its NetCom adapter; the loopback transport for tests; the module's message envelope; NetCom's limits; the Router and routing several lists |
 | Folder | `Assets/ModularSyncedList/Core/` | `Assets/ModularSyncedList/Transport/` and the NetCom adapter's folder |
 | `concept.md` sections | 4, 5, 8 | 7 (networking, several lists, threading), and his items in 12 |
 
@@ -36,11 +36,11 @@ Each topic ends as a decision written into `concept.md` §7 (or §12 **Open** if
 
 ### What to read
 - `concept.md` §1–2 (what it is, terms), §3 (principles), §7 (actions, NetCom, several lists, threading), §12 (your Open items).
-- From §4 you only need: fields are identified by **name**, and the module uses **no reflection**.
+- From §4 you only need: fields are identified by **name**, and the module reads and writes row fields with **cached reflection** (decided Nov 30, 2026; builds use Mono). "Field values as bytes" in §4 says what's decided about serialization; your `ByteWriter` / `ByteReader` and message layout are still your proposal in §12, updated to fit.
 - You can skip §8 (toggle group) and §10–11 for now.
 
 ### Not yours for now
-- **Turning field values into bytes.** It needs both fields (Ariel) and the envelope (Amir). Until both are designed, payloads are just `byte[]`. We design this part together.
+- **Which value types exist and how a field's value is found.** That's fields (Ariel, §4). The byte level (`ByteWriter` / `ByteReader`, byte order, message layout) is yours.
 - Anything inside `Assets/ModularSyncedList/Core/`.
 
 ---
@@ -49,7 +49,7 @@ Each topic ends as a decision written into `concept.md` §7 (or §12 **Open** if
 
 Topics still to discuss before coding (topic 1, layout, and topic 2, fields, are decided and in `concept.md`):
 3. One list class for both sides (server master list and client local list), and how keys reach a client's list.
-4. `Add` / `Remove` / `Set` and the events they raise.
+4. `Add` / `Remove` / `SetValue` and the events they raise.
 5. Lookups: declaring them, `Find`, empty sets.
 6. Order: the compare function, when re-sorting happens, and whether filters and top N belong here.
 7. Tests: what the first tests must prove.
