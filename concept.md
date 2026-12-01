@@ -129,6 +129,7 @@ This document is the single source of truth for the Modular Synced List design. 
 - Filtering, sorting and data management are shared code used by both the server and the client.
 - All bookkeeping is written once in the module: adding, removing, moving a key in a lookup when an indexed parameter changes, re-sorting.
 - Every change goes through the module (`Add`, `Remove`, `SetValue`), never by editing a row object directly, so lookups and order stay correct.
+- **`order` is always kept up to date, on the server and on every client** (decided Dec 1, 2026), by the same `Add` / `Remove` / `SetValue` code that keeps the lookups correct. One code path instead of a "does this side sort?" switch; the cost is a binary search and a move in a `List<int>` per change. The server's `order` follows the list's current rule (section 10, "Order").
 - Lookups map a parameter value to a `HashSet<int>` of keys, so a value can belong to one row or several. A lookup can be added on any field, including a `bool` (e.g. `Find(IsPinned, true)`).
 - `SetValue` raises `FieldChanged(key, field, old, new)` only when the value actually changes (principle 6), and only after the lookups are updated. It is shaped so an origin (local declaration, server perform, correction) can be added later.
 - Sending to the server belongs to the action, never to a `FieldChanged` listener. A listener can't tell a server change from a local one, or which action caused it (principle 3).
@@ -143,6 +144,8 @@ This document is the single source of truth for the Modular Synced List design. 
 Dictionary<int, TRow> rows;               // every row, with base values
 HashSet<int> keysForNewClients;           // rows a brand-new client starts with (rows created for all)
 Dictionary<TValue, HashSet<int>> lookup;  // per indexed parameter, e.g. EntityId → keys, for the server's input handler
+List<int> order;                          // sorted by the list's current rule, kept up to date like the lookups
+Rule currentRule;                         // starts as the definition's default; replaced by a rule change sent to all
 ```
 
 ### Server: client reconnection data (one per client, only at level 2)
@@ -158,7 +161,7 @@ Dictionary<int, FieldOverrides> overrides;   // per row, only the fields that di
 ### Client: local list (one per list, on each client)
 ```csharp
 Dictionary<int, TRow> rows;               // the client's final values, already combined with its overrides
-List<int> order;                          // derived by the client's sort, never sent
+List<int> order;                          // from the current rule plus the client's own rules, never sent
 Dictionary<TValue, HashSet<int>> lookup;  // for local search and the client's input handler
 ```
 - The unsaved view (search text, expanded rows) is UI state on the client only.
@@ -360,7 +363,7 @@ public interface IClientTransport
 | Kind | Examples | Server keeps it | On reconnect |
 | --- | --- | --- | --- |
 | Unsaved view | Search text, an expanded row | Never | Reset with the UI |
-| Standing rules | "Only rows under 150 m", "sort by distance" | Fixed rules: no. Runtime rules: **Open** | Fixed rules: reapplied by the client from its setup |
+| Standing rules | "Only rows under 150 m", "sort by distance" | The list's current rule: yes. A client's own saved rule: yes, at level 2 (name and values). Unsaved local rules: no | The current rule, and the client's own saved rules, come with the full send. Fixed rules are reapplied by the client from its setup |
 | Saved state | `IsPinned` for this client only, a `ManualRank`, a personal note, rows only this client holds | Yes, as the resulting state | Restored |
 
 ### Holding vs showing
@@ -370,7 +373,16 @@ public interface IClientTransport
 
 ### Order
 - Order is derived from row data and the sort rule. A saved declaration that affects order changes row data (`IsPinned`, `ManualRank`), never a position. "Pinned rows first" is part of the sort rule, usually a fixed rule.
-- For per-client lists, **the client sorts**. The server keeps no order for a client, and sorts only when it needs the order for a decision of its own, at that moment, keeping nothing.
+- **Rules are shared, orders are not** (decided Dec 1, 2026). Sort and filter rules are shared code: a rule reads the keys and rows one side holds and gives an order (sort) or the visible rows (filter). The server never sends an order or a list of keys; it sends data and rules, and every client runs the rule on its own rows. So at level 1 every client gets the same order as the server.
+- The server keeps an `order` by the list's current rule (section 4, "Shared bookkeeping"), but nothing in the module uses it yet; a list implementation can. The server keeps no order for a client's own rules.
+- **Current rule:** the default sort and filter rule is in the list definition and starts as the list's current rule.
+- **Changing a rule while running:** a client requests an action whose effect is a rule change, not a field change. The server decides who it applies to, as for a field change:
+  - **all clients:** it becomes the current rule and is sent to every client; a client joining later gets it before the rows.
+  - **some clients:** it is stored as each one's own rule in client reconnection data (level 2; the rule's name and values, e.g. "max distance: on, 150") and sent only to them.
+- **A rule change sent to all clears every client's own stored rule** (last change wins), as a field change sent to all clears overrides. On the client, the list implementation decides whether to keep its own rule; to keep it, the client reacts with a saved declaration. The disconnect race is accepted, as for fields (section 12, Parked). Chosen over declaring "keep or accept" in the list definition: the server decides for everyone, and a client decides only for itself, by reacting.
+- A client's **unsaved** local sort or filter is its own: it keeps or drops it when a rule changes, and nothing is sent.
+- A **rule changed** message (server → client: the rule's name and values, never an order) is to be added to the message catalog (section 7).
+- Not decided yet (core topic 6): when re-sorting happens (one row at a time or the whole list) and the details of top N.
 - **Top N** can run on the server only when everything that decides it is identical on every client: the same rows, the same values on every parameter the sort and filter use, and the same rules. If anything can differ per client (a removed row, a local pin, an override, a client filter), top N runs on the client.
 
 ### Levels (derived automatically, no manual setting)
@@ -443,12 +455,10 @@ One project's implementation, used as a test case for the module, **not** its bl
 - **One list holding two different row types.** Options: a common base type with casts; one set of structures per type with a shared key counter; a module-owned record per row plus typed data stored per type; a superset row class; two lists combined on the client. Not decided.
 
 ### Open
-- **Runtime rules storage:** where the server keeps runtime rules that must survive a reconnect. Proposal (not approved): store only their values per client (e.g. "max distance: on, 150"), as part of client reconnection data, separate from row data.
 - **Overriding a parameter the server matches on** (e.g. a client overrides EntityId, but the server's input handler matches on the master value). Two options: (a) the module forbids overrides on matched parameters by default; (b) overrides are allowed, and a client that can override a matched parameter doesn't receive the server's matched results; the server forwards it the input instead, and its own client input handler matches against its own values.
 - **A master row no client holds anymore:** keep it (so the input handler can still match it) or delete it.
 - **A client input handler skipping a row:** on reconnect the skip isn't replayed. Probably expressed either as "remove for me" (permanent) or as a standing rule (re-evaluated); the list implementation chooses.
 - **Where per-client action configuration comes from,** and whether the server checks a client's authority before processing a request.
-- **Whether the server keeps an order for a shared list it sorts itself** (as the detection queue did for top 10), or sorts on demand.
 - **UI binding:** whether the module owns the binding from rows to UI game objects, or only data and events.
 - **Where the NetCom adapter lives.** Proposal: its own folder without an `.asmdef` (e.g. `Assets/ModularSyncedListNetCom/`), compiled with NetCom, implementing the module's transport interface. The module and list implementations never reference it; a scene component hands it to the Router.
 - **NetCom message ids for the module.** Proposal: one `NetMessage` type for all module traffic (list id, message type, payload), so the module takes a single NetCom id. Which id, and how a project avoids a clash (NetCom only logs an error), is not decided.

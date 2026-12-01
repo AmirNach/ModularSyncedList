@@ -34,6 +34,16 @@ Each topic ends as a decision written into `concept.md` §7 (or §12 **Open** if
 9. **Smaller points:** reliable (TCP) sends only, no UDP; how long the server keeps a disconnected client's reconnection data.
 10. **Router and routing several lists: done.** The decisions are in `concept.md` §7, "Several lists on one connection": one Router per process (no singleton), list ids from an FNV-1a hash of the list name, `ScriptableObject` list definitions, server lists from the inspector only, and joining and leaving per `SyncedListClient` component.
 
+### For Amir: what to add from Ariel's sort and filter decisions (Dec 1, 2026)
+
+Ariel decided how sort and filter rules work (`concept.md` §10, "Order"): **the server sends rules, never an order.** Every client runs the shared rule on its own rows. A rule can change while running, through a client request, and the server decides whether it applies to all clients (it becomes the list's **current rule**) or only to some (level 2, stored per client like overrides). What this needs from your side:
+
+1. **A new message in the catalog: rule changed** (server → client). Payload: which rule, and its values (e.g. "max distance: on, 150"), never an order or a list of keys. Sent to every client when the current rule changes, or only to the clients a per-client rule applies to.
+2. **The full send carries the rules before the rows** (join and reconnect): the list's current rule, and at level 2 the client's own saved rules, so the client sorts and filters the rows as they arrive.
+3. **The wire layout of a rule** (how its name and values are written). Opinion: the same way as action arguments (step 2 of the actions topic below), so rules, arguments and fields share one serialization path.
+4. **Actions topic:** a rule change is an action whose effect isn't a field change. Add it as a fourth case in step 8: a client requests "sort everyone by distance", the server checks it and decides all or some.
+5. **Level 2, for later:** a client that wants to keep its own rule after a rule change sent to all reacts with a saved declaration (the same as for fields), so a "declare rule" client → server message joins `DeclareFields` / `DeclareRemove` in the parked level 2 messages.
+
 ### Amir's next topic: actions, end to end, step by step
 
 `concept.md` says **what** actions are (§7, "Declarations and requests", "Requests", "Who receives a message") and has the messages for them (`Request`, `Perform`), but not **how a list implementation writes one** or what the server does when a request arrives. This is the biggest piece nobody has designed yet. Ariel is on core topic 3 (the list classes) meanwhile; nothing here waits for her. Work through the steps in order: each is a question with an opinion to start from. Each answer goes into `concept.md` §7 (or stays in §12 **Open**) through `/update-concept`. No code.
@@ -79,7 +89,7 @@ Topics still to discuss before coding (topic 1, layout, and topic 2, fields, are
 3. One list class for both sides (server master list and client local list), and how keys reach a client's list.
 4. `Add` / `Remove` / `SetValue` and the events they raise.
 5. Lookups: declaring them, `Find`, empty sets.
-6. Order: the compare function, when re-sorting happens, and whether filters and top N belong here.
+6. Order: the compare function, when re-sorting happens, and the details of top N. (Partly decided Dec 1, 2026: rules are shared and sent, orders never are; `order` is kept up to date on both sides; rule changes while running. See `concept.md` §10, "Order".)
 7. Tests: what the first tests must prove.
 
 No networking code in the core. The core never references NetCom or a transport.
