@@ -2,7 +2,7 @@
 
 Read [concept.md](concept.md) before any design or code work, and follow its working agreements (section 13).
 
-**Current phase: design only, no code.** We are filling the gaps in `concept.md` until the design is complete; implementation starts later, on a day the team agrees. Don't write module code, scripts, `.asmdef`s, prefabs or scenes. Answer "how would we code this?" by describing it in `concept.md`. The full process is in [WORKFLOW.md](WORKFLOW.md); who works on what is in [WORK_SPLIT.md](WORK_SPLIT.md).
+**Current phase: design, plus code for finalized topics.** We are filling the gaps in `concept.md` until the design is complete. Code and tests are allowed only for the topics `concept.md` §13 lists as finalized. For everything else, don't write module code, scripts, `.asmdef`s, prefabs or scenes, and answer "how would we code this?" by describing it in `concept.md`. The full process is in [WORKFLOW.md](WORKFLOW.md); who works on what is in [WORK_SPLIT.md](WORK_SPLIT.md).
 
 ## Git: coworkers push to this repo too
 

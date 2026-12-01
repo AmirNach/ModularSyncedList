@@ -1,6 +1,6 @@
 # Modular Synced List: Concept
 
-Last updated: Dec 1, 2026 · Status: design in progress, no code yet
+Last updated: Dec 1, 2026 · Status: design in progress; code only for finalized topics (section 13)
 
 This document is the single source of truth for the Modular Synced List design. Everyone working on the project, people and AI assistants alike, reads it before design or code work and updates it when a decision is made. Sections marked **Open** or **Parked** are not decided; everything else is.
 
@@ -527,6 +527,15 @@ These apply to everyone working on the design, including AI assistants.
 - **When someone restates a design point to check understanding,** answer first with "same", "corrected" or "partly", then explain.
 - **Explain complex behavior fully,** with a concrete example and code-level terms (`Dictionary`, `HashSet`, `Sort`), and split long explanations into parts.
 - **Give an opinion with every question** where there's a reasonable default.
+- **Code and tests only for finalized topics** (decided Dec 1, 2026 by Ariel; replaces "design only, no code"). A topic is finalized when its section here is decided and no **Open** item in section 12 changes what its code looks like. Everything else stays design only: describe it here first.
+- **Finalized now:**
+  - Layout (section 1): the module and test assemblies and the folders.
+  - Transport (section 7, "Transport"): `IServerTransport`, `IClientTransport` and the loopback transport.
+  - Fields (section 4, "Fields"): the cached `FieldInfo` scan per row type, the field order sorted by name, and the check for a public parameterless constructor. `SyncedField` itself waits for two **Open** items: which fields are synced, and whether a handle carries its row type.
+  - Values as bytes (section 4): the type `switch` and `IValueSerializer<T>`, tested by writing a value and reading it back. Exact byte layouts wait for the byte-level proposal (section 12).
+- **Not finalized yet:** the list class, `Add` / `Remove` / `SetValue`, lookups, order, messages, Routers, actions and the toggle group.
+- **Code comes with its tests** (Edit Mode, `Assets/ModularSyncedListTests/`), in the same commit as any change to this document it needs (section 14). If code shows the design is wrong or missing something, stop, fix it here first, then continue.
+- Each person writes code only in their own area (`WORK_SPLIT.md`).
 
 ## 14. Updating this document
 

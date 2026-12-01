@@ -4,7 +4,7 @@ Last updated: Dec 1, 2026
 
 How the two of us work on ModularSyncedList in parallel without getting in each other's way. `concept.md` is still the single source of truth for the design; this file only says who works on what.
 
-**Where things stand:** the design is in `concept.md`. No module code exists yet. **We are in the design-only phase** (see `WORKFLOW.md`): each of us fills the gaps in our part of `concept.md`, and nobody writes code until we agree the design is complete. The folders below are where the code will go later.
+**Where things stand:** the design is in `concept.md`. No module code exists yet. **Code is allowed only for finalized topics** (`concept.md` §13, `WORKFLOW.md`); everything else stays design only until we agree the design is complete. Each of us writes code only in our own folders below.
 
 ---
 
@@ -21,7 +21,7 @@ How the two of us work on ModularSyncedList in parallel without getting in each 
 
 ## Amir: networking design topics, in this order
 
-Each topic ends as a decision written into `concept.md` §7 (or §12 **Open** if it isn't settled), through `/update-concept`. No code.
+Each topic ends as a decision written into `concept.md` §7 (or §12 **Open** if it isn't settled), through `/update-concept`. Code only once a topic is finalized (`concept.md` §13); the transport (topic 1) already is.
 
 1. **The transport: done.** Decided in `concept.md` §7, "Transport": two interfaces (`IServerTransport`, `IClientTransport`), connection ids mapped to client ids by the server Router, no `SendToAll`, a queued loopback with `DeliverAll()`. Ariel can now design on top of it.
 2. **Getting back in sync after a lost message: set aside.** The module assumes NetCom doesn't lose messages (Ariel, Dec 1, 2026).
@@ -46,7 +46,7 @@ Ariel decided how sort and filter rules work (`concept.md` §10, "Order"): **the
 
 ### Amir's next topic: actions, end to end, step by step
 
-`concept.md` says **what** actions are (§7, "Declarations and requests", "Requests", "Who receives a message") and has the messages for them (`Request`, `Perform`), but not **how a list implementation writes one** or what the server does when a request arrives. This is the biggest piece nobody has designed yet. Ariel is on core topic 3 (the list classes) meanwhile; nothing here waits for her. Work through the steps in order: each is a question with an opinion to start from. Each answer goes into `concept.md` §7 (or stays in §12 **Open**) through `/update-concept`. No code.
+`concept.md` says **what** actions are (§7, "Declarations and requests", "Requests", "Who receives a message") and has the messages for them (`Request`, `Perform`), but not **how a list implementation writes one** or what the server does when a request arrives. This is the biggest piece nobody has designed yet. Ariel is on core topic 3 (the list classes) meanwhile; nothing here waits for her. Work through the steps in order: each is a question with an opinion to start from. Each answer goes into `concept.md` §7 (or stays in §12 **Open**) through `/update-concept`. No code until actions are finalized (`concept.md` §13).
 
 **Assume NetCom doesn't lose messages** (Ariel, Dec 1, 2026). Lost-message handling is not part of this topic.
 
@@ -98,7 +98,7 @@ No networking code in the core. The core never references NetCom or a transport.
 
 ## The shared contract: the transport (decided)
 
-The boundary between our two parts is decided and lives in `concept.md` §7, "Transport": `IServerTransport` and `IClientTransport`. The core sits above them and never sees NetCom; the networking side sits below them and never sees rows. Ariel's original single `ITransport` was replaced: a client got its own interface, ids are connection ids (the server Router maps them to client ids), and `SendToAll` was dropped. When implementation starts, these interfaces are the first code written, in `Assets/ModularSyncedList/Transport/`.
+The boundary between our two parts is decided and lives in `concept.md` §7, "Transport": `IServerTransport` and `IClientTransport`. The core sits above them and never sees NetCom; the networking side sits below them and never sees rows. Ariel's original single `ITransport` was replaced: a client got its own interface, ids are connection ids (the server Router maps them to client ids), and `SendToAll` was dropped. The transport is finalized (`concept.md` §13), so these interfaces can be written now in `Assets/ModularSyncedList/Transport/`, and the loopback in `Assets/ModularSyncedListTests/Loopback/`.
 
 ---
 
