@@ -18,9 +18,25 @@ This document is the single source of truth for the Modular Synced List design. 
 
 ### Name and code layout
 - The module's name is **ModularSyncedList**: the folder, the assembly and the namespace.
-- The module is **one assembly**, `Assets/ModularSyncedList/ModularSyncedList.asmdef`. It may use `UnityEngine`; its Unity-facing parts (toggle group UI) are in the same assembly. Where the NetCom adapter lives is **Open** (section 12): NetCom has no `.asmdef`, so an assembly with one can't reference it.
-- Each list implementation lives in its own folder outside the module, with its own assembly that references the module (e.g. `Assets/DetectionQueue/DetectionQueue.asmdef`). The module never references a list implementation.
-- Tests don't ship with the module. They are a separate test assembly outside the module's folder (`Assets/ModularSyncedListTests/`), so copying `Assets/ModularSyncedList/` into another project brings no tests.
+- The module is **one assembly**, `Assets/ModularSyncedList/ModularSyncedList.asmdef`. It may use `UnityEngine`; its Unity-facing parts (toggle group UI) are in the same assembly.
+- **The NetCom adapters (server and client) are in the module assembly**, next to the Routers. In the team project NetCom is its own assembly, so `ModularSyncedList.asmdef` references it directly. The core still talks only to the transport interfaces (section 7, "Transport") and never sees NetCom.
+- Each list implementation lives in its own folder outside the module, with its own assembly that references the module (e.g. `Assets/DetectionQueue/DetectionQueue.asmdef`). The module never references a list implementation. No list implementation folder is created yet.
+- Tests don't ship with the module. They are a separate Edit Mode test assembly outside the module's folder (`Assets/ModularSyncedListTests/ModularSyncedListTests.asmdef`), so copying `Assets/ModularSyncedList/` into another project brings no tests.
+- **Folders** (approved Dec 1, 2026):
+
+```
+Assets/ModularSyncedList/              ModularSyncedList.asmdef (references NetCom)
+  Rows/         row data base, SyncedField handles, internal row key, shared bookkeeping
+  Definitions/  SyncedListDefinition<TRow> (the ScriptableObject per list)
+  Server/       master list, server Router, input handler
+  Client/       local list, client Router, SyncedListClient component
+  Messages/     SyncedListMessage envelope, message types, payload writing and reading with Converter
+  Transport/    IServerTransport, IClientTransport, the NetCom server and client adapters
+  ToggleGroup/  toggle group and its UI
+
+Assets/ModularSyncedListTests/         ModularSyncedListTests.asmdef (Edit Mode tests)
+  Loopback/     the loopback transport (test-only, so it doesn't ship)
+```
 
 **Background:** the team leader's original PRD, Architecture and Features & Tasks documents cover more areas than this document (threading, persistence, several servers, limits, diagnostics, directory and subscriptions). They are a checklist of areas the module will eventually need. Where they differ from this document, this document is the current design.
 
@@ -153,6 +169,8 @@ Rule currentRule;                         // starts as the definition's default;
 HashSet<int> heldKeys;                       // every row this client holds
 Dictionary<int, FieldOverrides> overrides;   // per row, only the fields that differ for this client
 ```
+- **Every client of a level 2 list gets this data when it joins** (Ariel, Dec 1, 2026): `heldKeys` copied from `keysForNewClients`, empty overrides, stored under the client id. The server only updates it through the events in section 10, "Server flow", and never compares it with `keysForNewClients`. (An earlier idea, keeping data only for clients that differ, was dropped: knowing when a client is "the same again" needs a comparison after every change.)
+- The level is decided **per list**, at startup, from its definition; never per client. How the definition says it is **Parked** (section 12).
 - `FieldOverrides` holds only the changed fields (e.g. `IsPinned = true`). Its exact form is decided at implementation.
 - No whole rows are copied, so a change to the master list is never hidden by a stale copy.
 - `heldKeys` is "nothing unless included": a missing key hides a row rather than leaking one.
@@ -237,7 +255,7 @@ Example: row 5 changed `IsPinned` and `Distance`, row 8 changed `Distance`, in o
 - The field's type is never sent. The receiving list knows its row type, so the name gives the cached `FieldInfo`, its type tells the section 4 `switch` how to read the value, and the value is applied with `SetValue` (lookups, order and `FieldChanged` stay correct).
 - An unknown field name: the reader can't skip the value (values have no length in front), so it drops the whole message, with a log in debug builds. It can't happen with one project build.
 - A row key the client doesn't hold: that row's change is ignored (the row may have just been taken from it).
-- **Batching:** changes made through `SetValue` are collected and sent once per frame (in `LateUpdate`), so every change from one frame goes out together. The server splits a batch into several messages so each stays under a size budget (about 1500 bytes). Each message is complete on its own.
+- **Sent right away, no batching** (decided Dec 1, 2026 by Ariel; replaces "collected and sent once per frame in `LateUpdate`"). Every change goes out at the moment it's made, so clients get exactly what the server did, in the same order. A delay would break things: a `Perform` could arrive before the field changes it depends on, a change followed by a remove in one frame would need a value that no longer exists, and `RowsAdded` / `FieldsChanged` / `RowsRemoved` would lose their relative order. TCP keeps the order for free only when each message is sent when it happens. Cost accepted: more, smaller messages (one per `SetValue`), each with NetCom's per-message reflection. If it is ever measured as a problem, merging can be added inside the module without changing this order guarantee. One `FieldsChanged` can still carry several rows and fields when one call changes them together.
 - A perform whose effect is only data is sent as `FieldsChanged` (or `RowsAdded` / `RowsRemoved`), so clients apply all data the same way, whatever caused it. `Perform` is only for side effects that aren't row data.
 - **Action ids** are a 32-bit FNV-1a hash of the action's name, like list ids; the server throws at startup if two actions of one list give the same id.
 - The row count in `FullSendBegin` lets a client check the full send; a mismatch is logged in debug builds.
@@ -275,7 +293,7 @@ void ReadFieldsChanged(byte[] p)
   - Client: `NetworkClientManager` sends to the server (`SendReliable(msg)`) and receives with `Subscribe<T>(Action<T>)`.
   - All module traffic uses one envelope, `SyncedListMessage : NetMessage` (`ListId`, `Type`, `Payload` as `byte[]`). It keeps NetCom's default `ToBytes` / `ToMessage`; the module writes only the payload bytes, with `Converter`. NetCom's reflection is part of NetCom and accepted as is; the module adds no reflection on the networking side.
 - NetCom's TCP has no length framing: each read is parsed as whole messages, and a message split across two reads is dropped. Receive buffers are 2048 bytes on the server and 100000 on the client. **The module assumes NetCom doesn't lose messages** (decided Dec 1, 2026): it doesn't detect or recover from a lost or cut message. Messages are still kept small (the `FieldsChanged` size budget, "Message catalog") so a cut stays unlikely.
-- The module depends on no networking library. It talks to a **transport** (below). The NetCom adapter implements it; an in-process loopback transport implements it for tests.
+- The module's core depends on no networking library. It talks to a **transport** (below). The NetCom adapters implement it and live in the module assembly, which references NetCom's assembly (section 1); an in-process loopback transport implements it for tests.
 
 ### Transport
 The core sits above these interfaces and never sees NetCom. The networking side sits below them and never sees rows.
@@ -398,7 +416,7 @@ public interface IClientTransport
 
 | Event | Master list | `keysForNewClients` | Client's `heldKeys` | Client's overrides |
 | --- | --- | --- | --- | --- |
-| Row created for all | Add row | Add key | Add key for every known client, connected or not | — |
+| Row created for all | Add row | Add key | Add key for every client, connected or not | — |
 | Row created for some | Add row | — | Add key for those clients | — |
 | Give row (existing row to a client) | — | — | Add key, send full row | — |
 | Value change sent to all holders | Update row | — | — | Clear that field on that row for everyone (last change wins) |
@@ -460,7 +478,6 @@ One project's implementation, used as a test case for the module, **not** its bl
 - **A client input handler skipping a row:** on reconnect the skip isn't replayed. Probably expressed either as "remove for me" (permanent) or as a standing rule (re-evaluated); the list implementation chooses.
 - **Where per-client action configuration comes from,** and whether the server checks a client's authority before processing a request.
 - **UI binding:** whether the module owns the binding from rows to UI game objects, or only data and events.
-- **Where the NetCom adapter lives.** Proposal: its own folder without an `.asmdef` (e.g. `Assets/ModularSyncedListNetCom/`), compiled with NetCom, implementing the module's transport interface. The module and list implementations never reference it; a scene component hands it to the Router.
 - **NetCom message ids for the module.** Proposal: one `NetMessage` type for all module traffic (list id, message type, payload), so the module takes a single NetCom id. Which id, and how a project avoids a clash (NetCom only logs an error), is not decided.
 - **What the hello carries** so the server Router can recognize a returning client (section 7, Client identity). NetCom's port changes on every reconnect, and several clients can share a machine.
 - **Field value serialization: the byte level** (Amir's proposal, not approved; updated Nov 30, 2026 to the reflection decision in section 4 and to use NetCom's `Converter`).
@@ -479,6 +496,8 @@ One project's implementation, used as a test case for the module, **not** its bl
 
 ### Parked
 - **Level 2** (section 10, "Levels"): per-client rows and per-client values, and with them `DeclareFields` / `DeclareRemove` (section 7, "Message catalog"), client reconnection data, the recipient API and groups. The first version builds level 1 only.
+  - **How a list's level is known** (parked Dec 1, 2026; the first real list implementation has no client data to keep across a reconnect). It can't be checked at compile time, only at startup from the list definition. Saved declarations can be declared on actions, but "send to fewer than all clients" (give row, take row, a row created for some, a value sent to some) are calls in server code the definition can't see. Options: (1) a "per-client data" flag in the definition, and the server throws if a list without it calls a level 2 method (replaces "no manual setting" in section 10); (2) declare every "send to some" in the definition too, which needs the recipient API. Opinion: (1).
+  - Other level 2 gaps, also for later: how long reconnection data is kept after a disconnect (section 10), runtime rules storage (decided: name and values in client reconnection data, section 10 "Order"), and recognizing a returning client (what the hello carries, Open above).
 - **Saved declaration racing a server change during a crash:** the server clears a client's override as part of a change to all, and the client crashes before it can react and restore it, so after reconnect it shows the server's value. Rare; revisit after the project is done. Fix ideas: don't clear overrides on fields where the client may react, or have the client re-run its reactions over the full send on reconnect.
 - **Lost or cut messages** (set aside Dec 1, 2026; the module assumes NetCom doesn't lose messages): noticing a lost message and getting back in sync (e.g. a sequence number and `ResendAll`), the server's shared 2048-byte receive buffer, and how large a message or a burst can get before NetCom cuts it.
 - Optimistic actions (act at once, roll back on rejection).

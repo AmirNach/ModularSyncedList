@@ -30,6 +30,7 @@ How the team works on ModularSyncedList right now. Everyone, people and AI assis
 
 - **One person can decide.** Whoever owns the topic (see `WORK_SPLIT.md`) can settle an Open item alone; there's no need for a second person's agreement. A proposal nobody has accepted is still not a decision.
 - After deciding, tell the others what changed (they also see it on their next pull). Anyone who disagrees reopens it as an **Open** item.
+- **Conflicts and core changes are always told to the other person.** A decision that changes or reverses something the other person decided, or changes the core design (terms, principles, data structures, the transport contract, the message catalog), is pointed out to them directly, not only left for their next pull. Claude flags such a conflict to its user right away instead of resolving it. If Ariel and Amir disagree, Ariel decides.
 - A decision goes into `concept.md` in the same commit as the discussion that made it, and moves out of §12 Open.
 - A change to a coworker's sections, or to §2 (terms), gets a heads-up to that coworker first.
 
