@@ -1,6 +1,6 @@
 # Work split: Ariel and Amir
 
-Last updated: Nov 26, 2026
+Last updated: Dec 1, 2026
 
 How the two of us work on ModularSyncedList in parallel without getting in each other's way. `concept.md` is still the single source of truth for the design; this file only says who works on what.
 
@@ -24,15 +24,43 @@ How the two of us work on ModularSyncedList in parallel without getting in each 
 Each topic ends as a decision written into `concept.md` §7 (or §12 **Open** if it isn't settled), through `/update-concept`. No code.
 
 1. **The transport: done.** Decided in `concept.md` §7, "Transport": two interfaces (`IServerTransport`, `IClientTransport`), connection ids mapped to client ids by the server Router, no `SendToAll`, a queued loopback with `DeliverAll()`. Ariel can now design on top of it.
-2. **Getting back in sync after a lost message.** NetCom can drop a message silently (no length framing: a message split across two reads is dropped). Describe how a client or the server notices it is out of step and recovers, for example the client asking for a full send. Opinion: the biggest gap in the networking design.
-3. **The server's shared receive buffer.** NetCom's server reads every client into one 2048-byte buffer (a field of `NetworkTcpServer`), so two clients sending at the same moment can overwrite each other's data. NetCom can't be changed, so describe how the module lives with it (small and rare client messages, recovery from topic 2, or something else).
-4. **Message sizes.** How big a message can get before NetCom splits it across reads. Describe how full sends of many rows stay safe: one row per message, framing inside the payload, or something else. Fields are identified by name in messages (decided, `concept.md` §4), so messages are a bit larger than with numeric ids. Testing the real limit waits for the implementation phase.
+2. **Getting back in sync after a lost message: set aside.** The module assumes NetCom doesn't lose messages (Ariel, Dec 1, 2026).
+3. **The server's shared receive buffer: set aside,** for the same reason.
+4. **Message sizes: set aside,** for the same reason. Messages are still kept small (the `FieldsChanged` budget in §7).
 5. **The message catalog: done.** Decided in `concept.md` §7, "Message catalog": 13 message types in one `SyncedListMessage` envelope, a generic `FieldsChanged` that carries many rows and fields in one message, batching once per frame, and action ids from an FNV-1a hash. Still **Open**: the `args` layout of `Request` and `Perform`.
 6. **Message envelope and NetCom id.** One `NetMessage` type for all module traffic (list id, message type, payload) is the current proposal. Which NetCom message id the module takes, and how a project avoids a clash, is **Open**.
 7. **Client identity and reconnect recognition.** Decided: the transport gives connection ids, and the server Router maps them to client ids from a hello on Router id `0`. Still **Open**: what the hello carries, so a returning client is recognized (NetCom's port changes on every reconnect, and several clients can share a machine). Note that NetCom's "send to all except" filters by IP address, so "everyone except the sender" needs one send per recipient.
 8. **Where the NetCom adapter lives** (**Open** in §12; NetCom has no `.asmdef`), and **which NetCom client manager** the adapter uses: `NetworkClientManager` or `NetworkClientManagerNew`. The server adapter maps NetCom's `IPEndPoint` to a connection id only; mapping to the client id is the Router's job (topic 7).
 9. **Smaller points:** reliable (TCP) sends only, no UDP; how long the server keeps a disconnected client's reconnection data.
 10. **Router and routing several lists: done.** The decisions are in `concept.md` §7, "Several lists on one connection": one Router per process (no singleton), list ids from an FNV-1a hash of the list name, `ScriptableObject` list definitions, server lists from the inspector only, and joining and leaving per `SyncedListClient` component.
+
+### Amir's next topic: actions, end to end, step by step
+
+`concept.md` says **what** actions are (§7, "Declarations and requests", "Requests", "Who receives a message") and has the messages for them (`Request`, `Perform`), but not **how a list implementation writes one** or what the server does when a request arrives. This is the biggest piece nobody has designed yet. Ariel is on core topic 3 (the list classes) meanwhile; nothing here waits for her. Work through the steps in order: each is a question with an opinion to start from. Each answer goes into `concept.md` §7 (or stays in §12 **Open**) through `/update-concept`. No code.
+
+**Assume NetCom doesn't lose messages** (Ariel, Dec 1, 2026). Lost-message handling is not part of this topic.
+
+**Done when:** §7 shows how a list implementation defines an action, its arguments and its server check; the path of a request from button press to every client's screen; and §12 "The `args` layout of `Request` and `Perform`" and "Where per-client action configuration comes from" are closed or explicitly parked.
+
+1. **Defining an action.** What does a list implementation write to add an action, and where does it go (in the list definition asset, in code next to it, or both)? It needs a name (its id is the name's hash), declaration or request, and what runs on the server. Opinion: a small class per action, registered with its list at startup, so the server and every client find it by id; sketch it for the detection queue's "pin".
+
+2. **Arguments.** How an action declares its arguments and how they're written into `Request` / `Perform` (§12 Open). Opinion: reuse what fields already have (§4): an action's arguments are a small class whose public fields are written with the same type `switch`, the same `Converter` calls and the same cached reflection as row fields, so there is one serialization path, not two. Decide what happens for an action with no arguments or only a row key.
+
+3. **The server receiving a request.** From the `Request` bytes to the change: find the list, find the action by id, read the arguments, check, run. Decide:
+   - what the server-side code of an action receives (client id, row key, arguments, the server list);
+   - the checks: the module's own (the row still exists, §7) and the list implementation's;
+   - a rejection is silence (§7), but is there a debug log?
+   - The action changes data only through the server list's `SetValue` / `Add` / `Remove` (Ariel's topics 3 and 4); those changes go out by themselves as `FieldsChanged` / `RowsAdded` / `RowsRemoved` at the end of the frame (§7, "Message catalog"). Treat them as given.
+
+4. **Who may send what.** §12: "Where per-client action configuration comes from, and whether the server checks a client's authority" (example: only client 1 may remove rows). Opinion: the server always checks (principle 2, the server decides); decide where the per-client rule comes from (the definition asset, a server callback, or the hello's client identity from topic 7), and whether a client's UI learns what it may send (e.g. to hide a button).
+
+5. **`Perform`: side effects that aren't data.** Example: the detection queue's vehicle action runs once, only on the requester. Decide how a client registers what runs for a `Perform`, how the server's action asks for one and picks its recipient, and the order inside one frame: data messages first, then `Perform`, so the side effect sees the updated row. Opinion: yes, data first.
+
+6. **Declarations at level 1.** §7 says a declaration "reports to the server", but at level 1 the server keeps nothing per client. Does an unsaved declaration send anything at all? Opinion: no message at level 1; saved declarations (`DeclareFields`, `DeclareRemove`) wait for level 2, and the action definition only needs a place to say "saved" so level 2 can plug in.
+
+7. **Changes the server starts itself** (an input, a timer). Do they go through the same action path, or straight to the server list? Opinion: straight to the server list; the outgoing messages are the same either way, and actions stay a client thing.
+
+8. **Walk through three real cases end to end** to prove the design, on paper: the shared pin with the toggle group (§8, a request; check with Ariel, since the toggle group is her section), the vehicle action (a request plus a `Perform` to the requester only), and "sort by distance" (an unsaved declaration). Each one: what the developer writes, what is sent, what every client sees.
 
 ### What to read
 - `concept.md` §1–2 (what it is, terms), §3 (principles), §7 (actions, NetCom, several lists, threading), §12 (your Open items).
