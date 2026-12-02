@@ -18,9 +18,9 @@ Last updated: Dec 2, 2026
 | # | Step | Area | Status |
 | --- | --- | --- | --- |
 | 0 | Project setup | Ariel | Done |
-| 1 | Fields | Ariel | Code done. Run tests in Unity |
+| 1 | Fields | Ariel | Done. Tests pass in Unity |
 | 2 | Values as bytes | Ariel / Amir | Waiting: NetCom must be in the project |
-| 3 | Transport and fake network | Amir | Code done. Run tests in Unity |
+| 3 | Transport and fake network | Amir | Done. Tests pass in Unity |
 | 4 | RowStore | Ariel | Waiting: methods not designed |
 | 5 | MasterList and LocalList | Ariel | Waiting: methods not designed |
 | 6 | Messages | Amir | Waiting: not finalized |
@@ -45,7 +45,7 @@ A *field* is one value in a row, such as `IsPinned`. A *field handle* is an obje
 - `Rows/SyncedField.cs` (Amir): the handle. `SyncedField<DetectionRowData, bool>.Find("IsPinned")`.
 - A wrong name or type throws an error. A handle used with another row class doesn't compile.
 
-**Left to do:** run the tests in Unity.
+**See it work:** open `Assets/SyncedRowDemo/SyncedRowDemo.unity` and press Play.
 
 ## Step 2: Values as bytes
 
