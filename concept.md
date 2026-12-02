@@ -79,6 +79,8 @@ Assets/ModularSyncedListTests/         ModularSyncedListTests.asmdef (Edit Mode 
 | NetCom | The team's networking library (namespace `NetCom`). The module uses it exactly as it is and never changes it |
 | Router | One per process (server or client): owns the NetCom connection and routes each module message to its list. On the server it also owns everything kept per client across lists |
 | List definition | A `ScriptableObject` asset that defines one list: its row type, fields, compare function, conditions and actions. Server and clients use the same asset |
+| Client action profile | A per-client asset that says, for each action of a list, whether this client sends it as a request or does it as a declaration |
+| Action event | The one event other scripts subscribe to, raised for every stage of an action (sent, performed, declared), on client and server |
 | Join | A client's message saying it now has a list; the server's join point for that client and list |
 
 ---
@@ -250,6 +252,7 @@ Dictionary<TValue, HashSet<int>> lookup;  // for local search and the client's i
 - The server processes inputs one at a time per list. This doesn't decide whether duplicates are allowed (that's the list implementation's rule); it guarantees the second input sees the row the first one created.
 - **Server input handler:** its conditions decide for every client.
 - **Client input handler:** its conditions apply only to that client, to what the server sends it. A list implementation can use either, or both (server first, client on top).
+- **Outside systems stay completely separate from the list** (decided Dec 2, 2026 by Amir). An outside system can easily say "change this": the list updates the existing row or creates a new one. How it says it (an event, a delegate or a call) is **Open** (section 12).
 
 ---
 
@@ -263,6 +266,29 @@ Dictionary<TValue, HashSet<int>> lookup;  // for local search and the client's i
 - **Unsaved declaration:** changes only the unsaved view. The server keeps nothing.
 - **Saved declaration:** its effect must survive a reconnect, whatever it touches (a row field, a row state, the order). It carries either saved state (the server keeps the result) or a runtime rule (the server keeps the rule).
 - Each declaration is marked unsaved or saved by the list implementation when the action is defined. The same action (e.g. "sort by distance") can be either; it's the developer's choice.
+
+### Defining actions (decided Dec 2, 2026 by Amir)
+- **No code for the usual case.** A list, with its actions, can be built in the inspector from `ScriptableObject` assets. Two kinds of asset:
+  - **List definition** (one per list; the server and every client use the same asset, which is how they know which list to sync): the list, **every action that can affect a row**, and for each action **the row fields it changes** (e.g. "Pin" changes `IsPinned`).
+  - **Client action profile** (per client): for each action, whether it is a **request** (synced) or a **declaration** (not synced) for this client.
+- **Action kind "set a field to a value":** the field is picked from the row class's synced fields (section 4), and the value comes from the action's arguments or is fixed in the asset. Other kinds are **Open** (section 12).
+- **Arguments:** a small class per action, whose public fields are written with the same code as row fields (section 4, "Field values as bytes"), so there is one serialization path. An action with no arguments has no class. The row key is always sent separately.
+- **The profile stays on the client.** The server isn't told which profile a client uses. Who may send what is checked on the server only, by the callback below (principle 2). In the first version, clients aren't told what they may send.
+
+### The server receiving a request (decided Dec 2, 2026 by Amir)
+- The Router finds the list by its id, the list finds the action by its id, and the arguments are read into the action's class.
+- The checks, in order: the row still exists (the module), then `CanRequest(clientId, action, rowKey)`, a server callback of the list definition.
+- What runs gets the client id, the row key, the arguments and the server's list.
+- A rejection sends nothing back (below). In debug builds it is logged.
+
+### Action events (decided Dec 2, 2026 by Amir)
+- Other scripts are completely separate from the module: they react to actions only by subscribing to events, or they don't subscribe.
+- **One event with a stage**, not one event per stage, raised on the client and on the server: list, action, client id, row key, arguments and the stage:
+  - `Sent`: a request was sent.
+  - `Performed`: the server approved a request and it was carried out.
+  - `Declared`: a declaration was made.
+- Why one event: a subscriber listens in one place and filters by stage, and a new stage later doesn't add an event.
+- **Every declaration is reported to the server**, saved or not, at every level. The server may do nothing with it except raise the event. "The server keeps nothing" for an unsaved declaration (above) is unchanged: reported isn't stored.
 
 ### Requests
 - A request means "send it, and act only if the server tells you to". The client doesn't wait, has no pending state and no timeout. A rejection is simply no perform message.
@@ -283,7 +309,7 @@ Every module message is one `SyncedListMessage` envelope (section 7, "Networking
 
 | # | `Type` | Direction | Payload | Used for |
 | --- | --- | --- | --- | --- |
-| 1 | `Hello` | client → server, list id `0` | client identity (**Open**, section 12) | right after connecting |
+| 1 | `Hello` | client → server, list id `0` | the client's saved id and instance name (section 7, "Client identity") | right after connecting |
 | 2 | `Join` | client → server, list id `0` | `[int listId]` | a `SyncedListClient` component enables |
 | 3 | `Leave` | client → server, list id `0` | `[int listId]` | the component is destroyed |
 | 4 | `RowsAdded` | server → client | `[int rowCount]`, then per row `[int key]` and every synced field's value in the fixed order (no names) | row created, give row, full send |
@@ -338,14 +364,19 @@ void ReadFieldsChanged(byte[] p)
 
 ### Client identity
 - The server identifies the sender from the network layer (the sender IP comes with every message), never from data the client writes into a message.
-- The module uses its own **client id**, kept across reconnects, in case several clients share a machine or an IP changes. The transport only knows connection ids; the server Router maps a connection id to a client id using the **hello** the client sends on Router id `0` right after connecting. What the hello carries is **Open** (section 12).
+- The module uses its own **client id**, kept across reconnects, in case several clients share a machine or an IP changes. The transport only knows connection ids; the server Router maps a connection id to a client id using the **hello** the client sends on Router id `0` right after connecting.
+- **What the hello carries** (decided Dec 2, 2026 by Amir): a random id saved on disk the first time the client runs, plus an **instance name** (e.g. the client action profile's name or a startup argument). A client that crashes and comes back is recognized as the same client and gets its data; the instance name keeps two clients on one machine apart (e.g. editor and build). What "its data" is follows the list's level (section 10).
 
 ### Networking library and project
 - The server and the clients build from **one Unity project** (shared `Assets/`). The module only needs to know at startup whether it is the server or a client; scenes or a role switch are a separate choice.
 - Messages are carried by **NetCom**, used exactly as it is: its files are never edited, copied or replaced. The module adapts to NetCom.
+  - **Two additions to NetCom are allowed** (decided Dec 2, 2026 by Amir), because neither changes behavior, methods or names: a value in its `NetMessageID` enum for the module's envelope, and an `.asmdef`, so the module's assembly can reference it (section 1). Nothing else in NetCom changes.
+  - Reliable (TCP) sends only, no UDP (decided Dec 2, 2026 by Amir).
   - A message is a `NetMessage` subclass marked `[MessageID(uint)]`. Every message starts with that 4-byte id, and ids are global across the project.
-  - Server: `NetworkServerManager` sends to one client (`SendReliable(msg, IPEndPoint)`) or to all (`SendReliableToAll`), and gives the sender's `IPEndPoint` with every message (`Subscribe<T>(Action<T, IPEndPoint>)`). It raises `OnClientConnect` / `OnClientDisconnect`.
-  - Client: `NetworkClientManager` sends to the server (`SendReliable(msg)`) and receives with `Subscribe<T>(Action<T>)`.
+  - Server: `NetworkServerManager` sends to one client (`SendReliable(msg, IPEndPoint)`) or to all (`SendReliableToAll`), and gives the sender's `IPEndPoint` with every message (`Subscribe<T>(Action<T, IPEndPoint>)`). It raises `OnClientConnect` and `OnClientDisconnectNew` with the client's end point. `OnClientDisconnect` gives the server's own local end point, so the adapter can't use it.
+  - Client: `NetworkClientManager` sends to the server (`SendReliable(msg)`) and receives with `Subscribe<T>(Action<T>)`. It retries the connection by itself and raises `OnTcpConnected` / `OnTcpDisconnected`. In the source, nothing in `NetworkClientManagerNew` starts a TCP connection, so it isn't used.
+  - Found in a local trial over NetCom (Dec 1, 2026): the adapters must subscribe in `Start`, after the managers' `Awake`, and a `NetworkDispatcher` must already be in the scene (without one, no event arrived; adding one fixed it).
+  - NetCom's default `ToBytes` writes every public field, constants included, throws on `null`, and reads an enum field back as `int`. So the envelope has no enum fields, no public constants, and `Payload` is never `null`.
   - All module traffic uses one envelope, `SyncedListMessage : NetMessage` (`ListId`, `Type`, `Payload` as `byte[]`). It keeps NetCom's default `ToBytes` / `ToMessage`; the module writes only the payload bytes, with `Converter`. NetCom's reflection is part of NetCom and accepted as is; the module adds no reflection on the networking side.
 - NetCom's TCP has no length framing: each read is parsed as whole messages, and a message split across two reads is dropped. Receive buffers are 2048 bytes on the server and 100000 on the client. **The module assumes NetCom doesn't lose messages** (decided Dec 1, 2026): it doesn't detect or recover from a lost or cut message. Messages are still kept small (the `FieldsChanged` size budget, "Message catalog") so a cut stays unlikely.
 - The module's core depends on no networking library. It talks to a **transport** (below). The NetCom adapters implement it and live in the module assembly, which references NetCom's assembly (section 1); an in-process loopback transport implements it for tests.
@@ -371,7 +402,7 @@ public interface IClientTransport
 }
 ```
 
-- **Two interfaces:** a client only ever talks to the server, so its `Send` takes no id. NetCom fits both: the server's `SendReliable(msg, IPEndPoint)` and `OnClientConnect` / `OnClientDisconnect`, the client's `SendReliable(msg)` and `OnTcpConnected` / `OnTcpDisconnected`.
+- **Two interfaces:** a client only ever talks to the server, so its `Send` takes no id. NetCom fits both: the server's `SendReliable(msg, IPEndPoint)` and `OnClientConnect` / `OnClientDisconnectNew`, the client's `SendReliable(msg)` and `OnTcpConnected` / `OnTcpDisconnected`.
 - **Connection id, not client id:** the transport gives each connection a new `int`, never reused, and knows nothing about who the client is. The server NetCom adapter maps an `IPEndPoint` to a connection id only. Recognizing a returning client is the server Router's job (client identity above), because NetCom's port changes on every reconnect.
 - **No `SendToAll`:** recipients are always chosen by the server Router per list (principle 2), so the Router calls `Send` once per recipient. A transport-level "all" would also reach clients that haven't joined the list or said hello.
 - **What the transport promises:**
@@ -531,15 +562,21 @@ One project's implementation, used as a test case for the module, **not** its bl
 - **Overriding a parameter the server matches on** (e.g. a client overrides EntityId, but the server's input handler matches on the master value). Two options: (a) the module forbids overrides on matched parameters by default; (b) overrides are allowed, and a client that can override a matched parameter doesn't receive the server's matched results; the server forwards it the input instead, and its own client input handler matches against its own values.
 - **A master row no client holds anymore:** keep it (so the input handler can still match it) or delete it.
 - **A client input handler skipping a row:** on reconnect the skip isn't replayed. Probably expressed either as "remove for me" (permanent) or as a standing rule (re-evaluated); the list implementation chooses.
-- **Where per-client action configuration comes from,** and whether the server checks a client's authority before processing a request.
+- **NetCom delivered messages out of order** (measured in a local trial, Dec 1, 2026; **for Ariel and Amir, core**): of 50 messages sent back to back by one client, all arrived, but several in the wrong order, and a `Join` was handled before its `Hello`. The cause isn't established; one candidate is `NetworkTcpServer` and `NetworkTcpClient` starting the next read before handing over the data of the current one, so two reads can be handled on two threads. This contradicts the transport's in-order promise (section 7, "Transport") and the reason given for sending right away (section 7, "Message catalog": TCP keeps the order). Sending right away makes back-to-back messages more common. Opinion: the adapters number each envelope per connection (`Seq`) and the receiver holds early arrivals until the gap is filled, so the promise holds and nothing above the transport changes.
+- **Action kinds in the inspector** besides "set a field to a value" (section 7, "Defining actions"): toggling a `bool` field by the toggle group's rule, removing the row, and an action that needs code (e.g. the vehicle action). Opinion: all three; the detection queue needs them.
+- **How an action's fields and its argument class fit together:** whether a "set a field" action needs a class at all, or its arguments are its fields. Opinion: no class when the arguments are exactly the fields.
+- **Where the client action profile says which list it is for,** and whether it is a `ScriptableObject` or a script on the client. Opinion: a `ScriptableObject`, one per list definition, dragged into the `SyncedListClient` component.
+- **A declaration that changes row fields at level 1.** A profile can make a field-changing action (e.g. "Pin") a declaration for one client. That client's value then differs from the master list, which is a per-client value: level 2, Parked. Opinion: at level 1 only actions that change no row field can be declarations, and the client Router says so at startup.
+- **The message that reports a declaration.** The catalog has only `DeclareFields` / `DeclareRemove` (saved, level 2). Opinion: a new client → server message `Declare` with the layout of `Request`.
+- **How clients learn that an action was performed.** `Performed` is raised on clients too, but a perform whose effect is only data is sent as `FieldsChanged`, which doesn't name the action (section 7, "Message catalog"; **core**). Opinion: the server also sends `Perform` for every approved action, after its data messages, so a subscriber sees the updated row.
+- **`Perform` and side effects:** whether side effects (the vehicle action) are simply subscribers of `Performed`, and how the server picks one recipient. Opinion: yes, subscribers; the recipient is picked by the server's code for the action.
+- **How an outside system hands over a change** (section 6): an event, a delegate or a call. Opinion: a call on the server's list that takes the input, which an adapter script can connect to any event; it goes straight to the master list, not through actions.
+- **The module's `NetMessageID` value:** its name and number, and how a project whose own ids already use that number avoids a clash (NetCom only logs an error).
 - **UI binding:** whether the module owns the binding from rows to UI game objects, or only data and events.
-- **NetCom message ids for the module.** Proposal: one `NetMessage` type for all module traffic (list id, message type, payload), so the module takes a single NetCom id. Which id, and how a project avoids a clash (NetCom only logs an error), is not decided.
-- **How NetCom gets into this Unity project** (found Dec 2, 2026): NetCom isn't in the project yet, and its reference copy has no `.asmdef`, while section 1 says the module assembly references NetCom's assembly. Needed before the NetCom adapters or values as bytes (`Converter`) can be written. Amir's topic (`WORK_SPLIT.md`, topic 8).
-- **What the hello carries** so the server Router can recognize a returning client (section 7, Client identity). NetCom's port changes on every reconnect, and several clients can share a machine.
+- **How NetCom gets into this Unity project** (found Dec 2, 2026): NetCom isn't in the project yet, and its reference copy has no `.asmdef`, while section 1 says the module assembly references NetCom's assembly. Needed before the NetCom adapters or values as bytes (`Converter`) can be written. Amir's topic (`WORK_SPLIT.md`, topic 8). Decided Dec 2, 2026 by Amir: NetCom gets an `.asmdef` (section 7). Still open: NetCom also needs the host project's `Core.Common.Utils` and Odin, plus types it uses without a namespace (`Timer`, `ObjectFinder`), and its assembly must be able to reference them.
 - **Field value serialization: the byte level** (Amir's proposal, not approved; updated Nov 30, 2026 to the reflection decision in section 4 and to use NetCom's `Converter`).
   - **Bytes are written and read with NetCom's `Converter`** (its typed methods with `(byte[] data, ref int index)`), which is already reflection-free and garbage-less. The module writes no byte utility of its own. Strings use `Converter`'s format (UTF-16 with a 4-byte length).
   - **Messages:** the layouts are decided in section 7, "Message catalog". A full row (`RowsAdded`) writes every synced field in a fixed order; the receiver creates `new TRow()`, fills each field, then `Add`s it. The fixed order must be sorted (e.g. by name), because reflection's `GetFields` doesn't guarantee an order.
-- **The `args` layout of `Request` and `Perform`** (section 7, "Message catalog"): how a list implementation declares an action's arguments and how they are written. Not decided.
   - **Cost accepted:** reading a field name allocates a small `string` per field per message (looking fields up by raw bytes would avoid it, later and inside the module).
 - **Whether a field handle also carries its row type** (`SyncedField<DetectionRowData, bool>` instead of `SyncedField<bool>`), so passing a handle to another row type's list doesn't compile. Today that mistake throws at runtime. Opinion: yes; it costs nothing in the declaration line, which already names the row type.
 - **`FieldChanged` values** (topic 4): old and new values as `object` (boxing is accepted, section 4) or a typed event per handle.
@@ -552,7 +589,7 @@ One project's implementation, used as a test case for the module, **not** its bl
 ### Parked
 - **Level 2** (section 10, "Levels"): per-client rows and per-client values, and with them `DeclareFields` / `DeclareRemove` (section 7, "Message catalog"), client reconnection data, the recipient API and groups. The first version builds level 1 only.
   - **How a list's level is known** (parked Dec 1, 2026; the first real list implementation has no client data to keep across a reconnect). It can't be checked at compile time, only at startup from the list definition. Saved declarations can be declared on actions, but "send to fewer than all clients" (give row, take row, a row created for some, a value sent to some) are calls in server code the definition can't see. Options: (1) a "per-client data" flag in the definition, and the server throws if a list without it calls a level 2 method (replaces "no manual setting" in section 10); (2) declare every "send to some" in the definition too, which needs the recipient API. Opinion: (1).
-  - Other level 2 gaps, also for later: how long reconnection data is kept after a disconnect (section 10), runtime rules storage (decided: name and values in client reconnection data, section 10 "Order"), and recognizing a returning client (what the hello carries, Open above).
+  - Other level 2 gaps, also for later: how long reconnection data is kept after a disconnect (section 10), runtime rules storage (decided: name and values in client reconnection data, section 10 "Order"), and what a returning client gets back (recognizing it is decided: section 7, "Client identity").
 - **Saved declaration racing a server change during a crash:** the server clears a client's override as part of a change to all, and the client crashes before it can react and restore it, so after reconnect it shows the server's value. Rare; revisit after the project is done. Fix ideas: don't clear overrides on fields where the client may react, or have the client re-run its reactions over the full send on reconnect.
 - **Lost or cut messages** (set aside Dec 1, 2026; the module assumes NetCom doesn't lose messages): noticing a lost message and getting back in sync (e.g. a sequence number and `ResendAll`), the server's shared 2048-byte receive buffer, and how large a message or a burst can get before NetCom cuts it.
 - Optimistic actions (act at once, roll back on rejection).
