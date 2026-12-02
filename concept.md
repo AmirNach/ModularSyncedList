@@ -1,6 +1,6 @@
 # Modular Synced List: Concept
 
-Last updated: Dec 2, 2026 · Status: design in progress; code only for finalized topics (section 13)
+Last updated: Dec 2, 2026 · Status: design in progress; first code for finalized topics (section 13)
 
 This document is the single source of truth for the Modular Synced List design. Everyone working on the project, people and AI assistants alike, reads it before design or code work and updates it when a decision is made. Sections marked **Open** or **Parked** are not decided; everything else is.
 
@@ -22,11 +22,13 @@ This document is the single source of truth for the Modular Synced List design. 
 - **The NetCom adapters (server and client) are in the module assembly**, next to the Routers. In the team project NetCom is its own assembly, so `ModularSyncedList.asmdef` references it directly. The core still talks only to the transport interfaces (section 7, "Transport") and never sees NetCom.
 - Each list implementation lives in its own folder outside the module, with its own assembly that references the module (e.g. `Assets/DetectionQueue/DetectionQueue.asmdef`). The module never references a list implementation. No list implementation folder is created yet.
 - Tests don't ship with the module. They are a separate Edit Mode test assembly outside the module's folder (`Assets/ModularSyncedListTests/ModularSyncedListTests.asmdef`), so copying `Assets/ModularSyncedList/` into another project brings no tests.
+- The test assembly may use the module's `internal` members (`[assembly: InternalsVisibleTo("ModularSyncedListTests")]` in `Assets/ModularSyncedList/AssemblyInfo.cs`). This gives the tests access only; the module still never references the tests.
+- **NetCom isn't in this Unity project yet**, so `ModularSyncedList.asmdef` has no NetCom reference for now. It is added when NetCom is (section 12, Open).
 - **Folders** (approved Dec 1, 2026):
 
 ```
 Assets/ModularSyncedList/              ModularSyncedList.asmdef (references NetCom)
-  Rows/         row data base, SyncedField handles, internal row key, shared bookkeeping
+  Rows/         row data base, RowFields, [NotSynced], SyncedField handles, internal row key, shared bookkeeping
   Definitions/  SyncedListDefinition<TRow> (the ScriptableObject per list)
   Server/       master list, server Router, input handler
   Client/       local list, client Router, SyncedListClient component
@@ -53,8 +55,10 @@ Assets/ModularSyncedListTests/         ModularSyncedListTests.asmdef (Edit Mode 
 | Internal row key | A unique `int` used only by the module to identify a row, unrelated to any row data |
 | Input | Something an outside system sends to the server. It may create a row, change rows, or do nothing. It is not a row and is not stored |
 | Input handler | The step that matches an input against existing rows and decides: create a row, update matched rows, or ignore. Can run on the server, on a client, or both |
-| Field | One public field of a row class that the module syncs (e.g. `IsPinned` on `DetectionRowData`). The module finds a row type's fields with reflection, once, at startup |
+| Field | One public instance field of a row class that the module syncs (e.g. `IsPinned` on `DetectionRowData`). Every public instance field is synced unless marked `[NotSynced]`. The module finds a row type's fields with reflection, once, at startup (`RowFields`) |
 | Field handle | A typed handle to one field, `SyncedField<TValue>` (e.g. `SyncedField<bool>` for `IsPinned`), declared once by the list implementation. Module calls that name a field take its handle, so a value of the wrong type doesn't compile |
+| `RowFields` | The module's cached scan of one row class: `ByName` (`Dictionary<string, FieldInfo>`) and `InOrder` (the same fields sorted by name). One per row type, built the first time it's asked for. Module-only (`internal`) |
+| `[NotSynced]` | An attribute a list implementation puts on a public field of a row class to keep it out of syncing (e.g. a client-only animation value) |
 | Value serializer | Writes and reads one value type as bytes (`IValueSerializer<T>`). The module has built-ins for common types; a list implementation registers its own for custom types |
 | Client declaration | A local client action: done at once by that client only, then reported to the server without waiting. Other clients never perform it. Either **saved** or **unsaved** |
 | Client request | A synced client action: it happens only when a perform message arrives, on the clients the server chooses (possibly only the requester) |
@@ -107,6 +111,18 @@ Assets/ModularSyncedListTests/         ModularSyncedListTests.asmdef (Edit Mode 
   - **Once, at startup:** the module scans the row class and keeps a `FieldInfo` per field, in a `Dictionary<string, FieldInfo>` per row type. This is the slow part of reflection (about a millisecond for a class with many fields), and it never runs again.
   - **Every time a field is read or written:** `fieldInfo.GetValue(row)` / `fieldInfo.SetValue(row, value)`, roughly 50–150 ns each on Mono, against 1–5 ns for direct code. It runs only when something actually happens, never per frame.
   - Scale check: 500 field changes per second cost about 0.075 ms per second. A full send of 200 rows × 10 fields on join is about 2,000 reads, roughly 0.3 ms, once.
+- **Which fields are synced** (decided Dec 2, 2026 by Ariel): every public instance field of the row class, unless marked `[NotSynced]`. Static fields, private fields and properties are never synced. Chosen over "only fields marked `[SyncedField]`": a new list needs no attributes, which keeps lists quick to build (section 1). A forgotten `[NotSynced]` sends too much rather than too little.
+  ```csharp
+  public class DetectionRowData
+  {
+      public int EntityId;            // synced
+      public float Distance;          // synced
+      public bool IsPinned;           // synced
+      [NotSynced]
+      public float LocalAnimation;    // not synced: client-only
+  }
+  ```
+- **`RowFields.ForType(rowType)`** does the scan once per row type and caches it in a `Dictionary<Type, RowFields>`. `ByName` gives a field's `FieldInfo` by name; `InOrder` gives the fields sorted by name, ordinal, so every machine gets the same order (`RowsAdded` writes values in this order, with no names).
 - **Boxing is accepted.** Reading or writing a `bool` or `float` through `FieldInfo` boxes it (about 24 bytes per value). 500 changes per second is about 12 KB of garbage per second, which Unity's GC doesn't notice.
 - **Sorting never uses reflection.** The compare function is the list implementation's own code (`a.Distance.CompareTo(b.Distance)`), the hottest path, and reads fields directly.
 - **Field handles keep compile-time type safety.** `TRow` is the row class (e.g. `DetectionRowData`); `TValue` is one field's type (e.g. `bool` for `IsPinned`). The list implementation declares one handle per field it uses in code, once, in a static class:
@@ -128,7 +144,7 @@ Assets/ModularSyncedListTests/         ModularSyncedListTests.asmdef (Edit Mode 
 - A handle has no public way to write a value. Changes go through the list's `SetValue`, so lookups and order always stay correct.
 - **Fields are identified by name only, with no numeric ids.** The name comes from `nameof(...)`, so it is compile-checked. It is what travels in partial updates (e.g. `[row 5] ["IsPinned"] [true]`) and keys per-field storage (lookups, `FieldOverrides`), so messages, logs and the debugger are readable. Cost accepted: messages are about twice the size for small updates.
 - Only the list implementation declares fields; the module has no fields of its own. Module code never names a list implementation's types (no `DetectionFields` inside the module); it only uses the handles it is given.
-- Every row class needs a public parameterless constructor, so the module can create a row from a full send.
+- Every row class needs a public parameterless constructor, so the module can create a row from a full send. `RowFields.ForType` throws an `InvalidOperationException` at startup if it's missing, not on the first full send.
 - If profiling ever shows a hot spot, the module can switch its internals (e.g. to delegates) without any list implementation changing, because the public API takes handles and names.
 
 ### Field values as bytes
@@ -518,13 +534,13 @@ One project's implementation, used as a test case for the module, **not** its bl
 - **Where per-client action configuration comes from,** and whether the server checks a client's authority before processing a request.
 - **UI binding:** whether the module owns the binding from rows to UI game objects, or only data and events.
 - **NetCom message ids for the module.** Proposal: one `NetMessage` type for all module traffic (list id, message type, payload), so the module takes a single NetCom id. Which id, and how a project avoids a clash (NetCom only logs an error), is not decided.
+- **How NetCom gets into this Unity project** (found Dec 2, 2026): NetCom isn't in the project yet, and its reference copy has no `.asmdef`, while section 1 says the module assembly references NetCom's assembly. Needed before the NetCom adapters or values as bytes (`Converter`) can be written. Amir's topic (`WORK_SPLIT.md`, topic 8).
 - **What the hello carries** so the server Router can recognize a returning client (section 7, Client identity). NetCom's port changes on every reconnect, and several clients can share a machine.
 - **Field value serialization: the byte level** (Amir's proposal, not approved; updated Nov 30, 2026 to the reflection decision in section 4 and to use NetCom's `Converter`).
   - **Bytes are written and read with NetCom's `Converter`** (its typed methods with `(byte[] data, ref int index)`), which is already reflection-free and garbage-less. The module writes no byte utility of its own. Strings use `Converter`'s format (UTF-16 with a 4-byte length).
   - **Messages:** the layouts are decided in section 7, "Message catalog". A full row (`RowsAdded`) writes every synced field in a fixed order; the receiver creates `new TRow()`, fills each field, then `Add`s it. The fixed order must be sorted (e.g. by name), because reflection's `GetFields` doesn't guarantee an order.
 - **The `args` layout of `Request` and `Perform`** (section 7, "Message catalog"): how a list implementation declares an action's arguments and how they are written. Not decided.
   - **Cost accepted:** reading a field name allocates a small `string` per field per message (looking fields up by raw bytes would avoid it, later and inside the module).
-- **Which public fields of a row class are synced.** Opinion: every public instance field, and a `[NotSynced]` attribute excludes one. Alternative: only fields marked `[SyncedField]`.
 - **Whether a field handle also carries its row type** (`SyncedField<DetectionRowData, bool>` instead of `SyncedField<bool>`), so passing a handle to another row type's list doesn't compile. Today that mistake throws at runtime. Opinion: yes; it costs nothing in the declaration line, which already names the row type.
 - **`FieldChanged` values** (topic 4): old and new values as `object` (boxing is accepted, section 4) or a typed event per handle.
 
@@ -570,8 +586,8 @@ These apply to everyone working on the design, including AI assistants.
 - **Finalized now:**
   - Layout (section 1): the module and test assemblies and the folders.
   - Transport (section 7, "Transport"): `IServerTransport`, `IClientTransport` and the loopback transport.
-  - Fields (section 4, "Fields"): the cached `FieldInfo` scan per row type, the field order sorted by name, and the check for a public parameterless constructor. `SyncedField` itself waits for two **Open** items: which fields are synced, and whether a handle carries its row type.
-  - Values as bytes (section 4): the type `switch` and `IValueSerializer<T>`, tested by writing a value and reading it back. Exact byte layouts wait for the byte-level proposal (section 12).
+  - Fields (section 4, "Fields"): `RowFields` (the cached `FieldInfo` scan, the field order sorted by name, the parameterless constructor check) and `[NotSynced]`, **built and tested**. `SyncedField` itself waits for one **Open** item: whether a handle carries its row type.
+  - Values as bytes (section 4): the type `switch` and `IValueSerializer<T>`, tested by writing a value and reading it back. Exact byte layouts wait for the byte-level proposal (section 12). Waits for NetCom to be in the project (its `Converter`; section 12, Open).
 - **Not finalized yet:** the list classes (`RowStore`, `MasterList`, `LocalList`; their split is decided in section 5, their methods wait for core topic 4), `Add` / `Remove` / `SetValue`, lookups, order, messages, Routers, actions and the toggle group.
 - **Code comes with its tests** (Edit Mode, `Assets/ModularSyncedListTests/`), in the same commit as any change to this document it needs (section 14). If code shows the design is wrong or missing something, stop, fix it here first, then continue.
 - Each person writes code only in their own area (`WORK_SPLIT.md`).
