@@ -56,7 +56,7 @@ Assets/ModularSyncedListTests/         ModularSyncedListTests.asmdef (Edit Mode 
 | Input | Something an outside system sends to the server. It may create a row, change rows, or do nothing. It is not a row and is not stored |
 | Input handler | The step that matches an input against existing rows and decides: create a row, update matched rows, or ignore. Can run on the server, on a client, or both |
 | Field | One public instance field of a row class that the module syncs (e.g. `IsPinned` on `DetectionRowData`). Every public instance field is synced unless marked `[NotSynced]`. The module finds a row type's fields with reflection, once, at startup (`RowFields`) |
-| Field handle | A typed handle to one field, `SyncedField<TValue>` (e.g. `SyncedField<bool>` for `IsPinned`), declared once by the list implementation. Module calls that name a field take its handle, so a value of the wrong type doesn't compile |
+| Field handle | A typed handle to one field, `SyncedField<TRow, TValue>` (e.g. `SyncedField<DetectionRowData, bool>` for `IsPinned`), declared once by the list implementation. Module calls that name a field take its handle, so a value of the wrong type, or a handle of another row class, doesn't compile |
 | `RowFields` | The module's cached scan of one row class: `ByName` (`Dictionary<string, FieldInfo>`) and `InOrder` (the same fields sorted by name). One per row type, built the first time it's asked for. Module-only (`internal`) |
 | `[NotSynced]` | An attribute a list implementation puts on a public field of a row class to keep it out of syncing (e.g. a client-only animation value) |
 | Value serializer | Writes and reads one value type as bytes (`IValueSerializer<T>`). The module has built-ins for common types; a list implementation registers its own for custom types |
@@ -131,16 +131,16 @@ Assets/ModularSyncedListTests/         ModularSyncedListTests.asmdef (Edit Mode 
   ```csharp
   public static class DetectionFields
   {
-      public static SyncedField<bool> IsPinned = SyncedField<bool>.Find<DetectionRowData>(nameof(DetectionRowData.IsPinned));
-      public static SyncedField<float> Distance = SyncedField<float>.Find<DetectionRowData>(nameof(DetectionRowData.Distance));
+      public static readonly SyncedField<DetectionRowData, bool> IsPinned = SyncedField<DetectionRowData, bool>.Find(nameof(DetectionRowData.IsPinned));
+      public static readonly SyncedField<DetectionRowData, float> Distance = SyncedField<DetectionRowData, float>.Find(nameof(DetectionRowData.Distance));
   }
   ```
   - `Find` uses reflection **once, at startup**: it looks up the `FieldInfo` and checks that the field exists and really has type `TValue`. If not, it **throws when the scene starts**, not later when some rare line runs.
   - A handle holds only the field's name, its cached `FieldInfo` and its type.
-  - Every use is checked by the compiler, because the handle carries the value type:
+  - Every use is checked by the compiler, because the handle carries the value type and the row type (row type decided Dec 2, 2026 by Amir, without waiting for Ariel's confirmation):
     ```csharp
     list.SetValue(5, DetectionFields.IsPinned, true);    // compiles
-    list.SetValue(5, DetectionFields.IsPinned, 3.7f);    // doesn't compile: IsPinned is a SyncedField<bool>
+    list.SetValue(5, DetectionFields.IsPinned, 3.7f);    // doesn't compile: IsPinned is a SyncedField<DetectionRowData, bool>
     ```
 - The handle is used everywhere a field is named: lookups (`AddLookup(DetectionFields.EntityId)`), overrides, `SetValue(key, IsPinned, true)`, `Find(EntityId, 42)`, `FieldChanged`.
 - A handle has no public way to write a value. Changes go through the list's `SetValue`, so lookups and order always stay correct.
@@ -186,8 +186,8 @@ internal class RowStore<TRow>
 
     public void Add(int key, TRow row) { ... }       // the key always comes from outside
     public void Remove(int key) { ... }
-    public void SetValue<TValue>(int key, SyncedField<TValue> field, TValue value) { ... }
-    public HashSet<int> Find<TValue>(SyncedField<TValue> field, TValue value) { ... }
+    public void SetValue<TValue>(int key, SyncedField<TRow, TValue> field, TValue value) { ... }
+    public HashSet<int> Find<TValue>(SyncedField<TRow, TValue> field, TValue value) { ... }
 }
 
 // Server only (Server/)
@@ -578,7 +578,6 @@ One project's implementation, used as a test case for the module, **not** its bl
   - **Bytes are written and read with NetCom's `Converter`** (its typed methods with `(byte[] data, ref int index)`), which is already reflection-free and garbage-less. The module writes no byte utility of its own. Strings use `Converter`'s format (UTF-16 with a 4-byte length).
   - **Messages:** the layouts are decided in section 7, "Message catalog". A full row (`RowsAdded`) writes every synced field in a fixed order; the receiver creates `new TRow()`, fills each field, then `Add`s it. The fixed order must be sorted (e.g. by name), because reflection's `GetFields` doesn't guarantee an order.
   - **Cost accepted:** reading a field name allocates a small `string` per field per message (looking fields up by raw bytes would avoid it, later and inside the module).
-- **Whether a field handle also carries its row type** (`SyncedField<DetectionRowData, bool>` instead of `SyncedField<bool>`), so passing a handle to another row type's list doesn't compile. Today that mistake throws at runtime. Opinion: yes; it costs nothing in the declaration line, which already names the row type.
 - **`FieldChanged` values** (topic 4): old and new values as `object` (boxing is accepted, section 4) or a typed event per handle.
 
 ### Left for implementation
@@ -623,7 +622,7 @@ These apply to everyone working on the design, including AI assistants.
 - **Finalized now:**
   - Layout (section 1): the module and test assemblies and the folders.
   - Transport (section 7, "Transport"): `IServerTransport`, `IClientTransport` and the loopback transport.
-  - Fields (section 4, "Fields"): `RowFields` (the cached `FieldInfo` scan, the field order sorted by name, the parameterless constructor check) and `[NotSynced]`, **built and tested**. `SyncedField` itself waits for one **Open** item: whether a handle carries its row type.
+  - Fields (section 4, "Fields"): `RowFields` (the cached `FieldInfo` scan, the field order sorted by name, the parameterless constructor check), `[NotSynced]` and `SyncedField<TRow, TValue>`, **built and tested**.
   - Values as bytes (section 4): the type `switch` and `IValueSerializer<T>`, tested by writing a value and reading it back. Exact byte layouts wait for the byte-level proposal (section 12). Waits for NetCom to be in the project (its `Converter`; section 12, Open).
 - **Not finalized yet:** the list classes (`RowStore`, `MasterList`, `LocalList`; their split is decided in section 5, their methods wait for core topic 4), `Add` / `Remove` / `SetValue`, lookups, order, messages, Routers, actions and the toggle group.
 - **Code comes with its tests** (Edit Mode, `Assets/ModularSyncedListTests/`), in the same commit as any change to this document it needs (section 14). If code shows the design is wrong or missing something, stop, fix it here first, then continue.
