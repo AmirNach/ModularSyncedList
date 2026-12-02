@@ -18,14 +18,19 @@ Read [concept.md](concept.md) before any design or code work, and follow its wor
 
 ## Networking: use NetCom exactly as it is
 
-The team's networking library is **NetCom** (namespace `NetCom`; reference copy at `D:\NetworkCommunication\Runtime`). The module uses exactly this library.
+The team's networking library is **NetCom** (namespace `NetCom`). The module uses exactly this library.
 
-- **Never change NetCom.** Don't edit, fork, patch, wrap-by-copy or replace any of its files, and don't add files to its folder (including an `.asmdef`). The module adapts to NetCom, never the other way round. If something seems to need a NetCom change, stop and ask the user. `.claude/settings.json` denies Claude file edits to any `NetworkCommunication` folder; don't remove that rule.
+- **Never change NetCom's behavior.** Don't change its functions, their names or parameters, its classes, its message format, or anything about how it works; don't fork, patch or replace it. The module adapts to NetCom, never the other way round.
+  - **Why:** the module will later be used in another project that already has its own NetCom. Anything that relies on a changed NetCom would break there.
+  - **Only minor additions are okay:** a new value in an enum (e.g. `NetMessageID` for the module's envelope) or an `.asmdef`, which change no behavior. Each one must be easy to repeat in the other project's NetCom, so list every addition here. None made yet.
+  - If something seems to need more than that, stop and ask the user. `.claude/settings.json` denies Claude file edits to any `NetworkCommunication` folder; don't remove that rule.
+- A temporary local copy of NetCom for trials may exist in `Assets/NetComTemp/` (not in git). The same rule applies to its `Runtime/` files.
 - What the module relies on:
   - Messages are `NetMessage` subclasses marked `[MessageID(uint)]`. Every message starts with that 4-byte id, and ids are global across the project.
-  - Server: `NetworkServerManager`: `SendReliable(msg, IPEndPoint)`, `SendReliableToAll(msg)`, `Subscribe<T>(Action<T, IPEndPoint>)` (gives the sender), `OnClientConnect` / `OnClientDisconnect`.
-  - Client: `NetworkClientManager` / `NetworkClientManagerNew`: `SendReliable(msg)`, `Subscribe<T>(Action<T>)`.
-  - Callbacks and connect/disconnect events arrive on Unity's main thread through `NetworkDispatcher`.
+  - Server: `NetworkServerManager`: `SendReliable(msg, IPEndPoint)`, `Subscribe<T>(Action<T, IPEndPoint>)` (gives the sender), `OnClientConnect`, and `OnClientDisconnectNew` (the client's end point; `OnClientDisconnect` gives the server's local end point).
+  - Client: `NetworkClientManager` (`NetworkClientManagerNew` never starts its TCP connection): `SendReliable(msg)`, `Subscribe<T>(Action<T>)`, `OnTcpConnected` / `OnTcpDisconnected`. Subscribe in `Start`, after the managers' `Awake`.
+  - Callbacks and connect/disconnect events arrive on Unity's main thread through `NetworkDispatcher`, which must already be in the scene.
+  - NetCom delivered back-to-back messages out of order in a trial. How the module handles it is **Open** (`concept.md` section 12).
 - Limits to design around (see `concept.md` section 7):
   - TCP data has no length framing. Each read is parsed as whole messages, and a message split across reads is dropped. Receive buffers are 2048 bytes on the server and 100000 on the client.
   - `NetMessage`'s default `ToBytes` / `ToMessage` use reflection. The module's envelope keeps NetCom's default `ToBytes` / `ToMessage`; NetCom's own reflection is accepted as is. (The module itself uses cached reflection for row fields; see `concept.md` section 4.)
