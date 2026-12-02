@@ -1,6 +1,6 @@
 # Modular Synced List: Concept
 
-Last updated: Dec 1, 2026 · Status: design in progress; code only for finalized topics (section 13)
+Last updated: Dec 2, 2026 · Status: design in progress; code only for finalized topics (section 13)
 
 This document is the single source of truth for the Modular Synced List design. Everyone working on the project, people and AI assistants alike, reads it before design or code work and updates it when a decision is made. Sections marked **Open** or **Parked** are not decided; everything else is.
 
@@ -59,7 +59,9 @@ Assets/ModularSyncedListTests/         ModularSyncedListTests.asmdef (Edit Mode 
 | Client declaration | A local client action: done at once by that client only, then reported to the server without waiting. Other clients never perform it. Either **saved** or **unsaved** |
 | Client request | A synced client action: it happens only when a perform message arrives, on the clients the server chooses (possibly only the requester) |
 | Perform message | The server's message telling clients to carry out an action |
-| Master list | The server's dictionary of every row, with base values |
+| `RowStore` | The shared bookkeeping of one list: rows by internal row key, lookups, order and `FieldChanged`, the same code on server and client. Never creates a key. Module-only (`internal`), owned by a `MasterList` or a `LocalList` |
+| Master list (`MasterList<TRow>`) | The server's list: every row with base values (in its `RowStore`), plus what only the server has: key creation, `keysForNewClients`, the current rule and, at level 2, client reconnection data. The only side that sends changes |
+| Local list (`LocalList<TRow>`) | A client's list: its rows with final values (in its `RowStore`), plus the client's own rules and what's shown. Takes keys from the server and sends no changes back |
 | Client reconnection data | Per client, on the server: which rows the client holds and its overrides |
 | Override | A value one client has differently from the master list, for one field of one row |
 | Unsaved view | Client UI state that resets on reconnect (search text, expanded rows) |
@@ -155,7 +157,44 @@ Assets/ModularSyncedListTests/         ModularSyncedListTests.asmdef (Edit Mode 
 
 ## 5. The data structures
 
-### Server: master list (one per list)
+### The three list classes (decided Dec 2, 2026)
+The shared bookkeeping (section 4) is one class used on both sides, `RowStore<TRow>`. The server-only and client-only parts are separate classes, and each owns a `RowStore`:
+```csharp
+// Shared, module-only (Rows/)
+internal class RowStore<TRow>
+{
+    Dictionary<int, TRow> rows;
+    // lookups, order (by the current rule), FieldChanged
+
+    public void Add(int key, TRow row) { ... }       // the key always comes from outside
+    public void Remove(int key) { ... }
+    public void SetValue<TValue>(int key, SyncedField<TValue> field, TValue value) { ... }
+    public HashSet<int> Find<TValue>(SyncedField<TValue> field, TValue value) { ... }
+}
+
+// Server only (Server/)
+public class MasterList<TRow>
+{
+    RowStore<TRow> store;
+    int nextKey;                        // the only place internal row keys are created
+    HashSet<int> keysForNewClients;
+    Rule currentRule;
+    Dictionary<int, ClientReconnectionData> dataByClientId;   // level 2 lists only
+}
+
+// Client only (Client/)
+public class LocalList<TRow>
+{
+    RowStore<TRow> store;
+    // the client's own rules, what's shown
+}
+```
+- **Keys:** `RowStore.Add` never creates a key. `MasterList` takes `nextKey++`; a `LocalList` takes the key from the `RowsAdded` message. So row 7 is row 7 on the server and on every client, and a client can't create a key.
+- **Sending:** only `MasterList` sends changes (right away, section 7). `LocalList` applies what the server sends and sends nothing back, so a client can't echo a change and start a loop.
+- **Why three classes, not one with server and client branches:** client code can't reach server-only parts (`nextKey`, `keysForNewClients`), so that mistake doesn't compile.
+- Which methods `MasterList` and `LocalList` offer to a list implementation, and how they pass through to `RowStore`, is core topic 4.
+
+### Server: `MasterList<TRow>` (one per list)
 ```csharp
 Dictionary<int, TRow> rows;               // every row, with base values
 HashSet<int> keysForNewClients;           // rows a brand-new client starts with (rows created for all)
@@ -176,7 +215,7 @@ Dictionary<int, FieldOverrides> overrides;   // per row, only the fields that di
 - `heldKeys` is "nothing unless included": a missing key hides a row rather than leaking one.
 - When most rows go to everyone, every client's `heldKeys` is nearly the same set. Accepted for now (one `int` per row per client). A later optimization can store it as "`keysForNewClients` minus these, plus these" inside the same class, without changing the design.
 
-### Client: local list (one per list, on each client)
+### Client: `LocalList<TRow>` (one per list, on each client)
 ```csharp
 Dictionary<int, TRow> rows;               // the client's final values, already combined with its overrides
 List<int> order;                          // from the current rule plus the client's own rules, never sent
@@ -533,7 +572,7 @@ These apply to everyone working on the design, including AI assistants.
   - Transport (section 7, "Transport"): `IServerTransport`, `IClientTransport` and the loopback transport.
   - Fields (section 4, "Fields"): the cached `FieldInfo` scan per row type, the field order sorted by name, and the check for a public parameterless constructor. `SyncedField` itself waits for two **Open** items: which fields are synced, and whether a handle carries its row type.
   - Values as bytes (section 4): the type `switch` and `IValueSerializer<T>`, tested by writing a value and reading it back. Exact byte layouts wait for the byte-level proposal (section 12).
-- **Not finalized yet:** the list class, `Add` / `Remove` / `SetValue`, lookups, order, messages, Routers, actions and the toggle group.
+- **Not finalized yet:** the list classes (`RowStore`, `MasterList`, `LocalList`; their split is decided in section 5, their methods wait for core topic 4), `Add` / `Remove` / `SetValue`, lookups, order, messages, Routers, actions and the toggle group.
 - **Code comes with its tests** (Edit Mode, `Assets/ModularSyncedListTests/`), in the same commit as any change to this document it needs (section 14). If code shows the design is wrong or missing something, stop, fix it here first, then continue.
 - Each person writes code only in their own area (`WORK_SPLIT.md`).
 

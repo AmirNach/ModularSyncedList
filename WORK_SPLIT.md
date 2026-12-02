@@ -86,7 +86,7 @@ Ariel decided how sort and filter rules work (`concept.md` §10, "Order"): **the
 ## Ariel: core data, in this order
 
 Topics still to discuss before coding (topic 1, layout, and topic 2, fields, are decided and in `concept.md`):
-3. One list class for both sides (server master list and client local list), and how keys reach a client's list.
+3. **Done (Dec 2, 2026).** One list class for both sides: decided in `concept.md` §5, "The three list classes": a shared `RowStore<TRow>` owned by `MasterList<TRow>` (server) and `LocalList<TRow>` (client); only `MasterList` creates keys, and a client takes them from `RowsAdded`.
 4. `Add` / `Remove` / `SetValue` and the events they raise.
 5. Lookups: declaring them, `Find`, empty sets.
 6. Order: the compare function, when re-sorting happens, and the details of top N. (Partly decided Dec 1, 2026: rules are shared and sent, orders never are; `order` is kept up to date on both sides; rule changes while running. See `concept.md` §10, "Order".)
