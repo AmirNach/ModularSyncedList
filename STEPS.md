@@ -20,7 +20,7 @@ Last updated: Dec 2, 2026
 | 0 | Project setup | Ariel | Done |
 | 1 | Fields | Ariel | Code done. Run tests in Unity |
 | 2 | Values as bytes | Ariel / Amir | Waiting: NetCom must be in the project |
-| 3 | Transport and fake network | Amir | **Can start now** |
+| 3 | Transport and fake network | Amir | Code done. Run tests in Unity |
 | 4 | RowStore | Ariel | Waiting: methods not designed |
 | 5 | MasterList and LocalList | Ariel | Waiting: methods not designed |
 | 6 | Messages | Amir | Waiting: not finalized |
@@ -55,7 +55,7 @@ A *field* is one value in a row, such as `IsPinned`. A *field handle* is an obje
 
 **Test:** write each type, read it back, and get the same value.
 
-## Step 3: Transport and fake network
+## Step 3: Transport and fake network (code done)
 
 A *transport* carries bytes. The module doesn't know how.
 

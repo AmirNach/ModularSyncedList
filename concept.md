@@ -621,7 +621,7 @@ These apply to everyone working on the design, including AI assistants.
 - **Code and tests only for finalized topics** (decided Dec 1, 2026 by Ariel; replaces "design only, no code"). A topic is finalized when its section here is decided and no **Open** item in section 12 changes what its code looks like. Everything else stays design only: describe it here first.
 - **Finalized now:**
   - Layout (section 1): the module and test assemblies and the folders.
-  - Transport (section 7, "Transport"): `IServerTransport`, `IClientTransport` and the loopback transport.
+  - Transport (section 7, "Transport"): `IServerTransport`, `IClientTransport` and the loopback transport, **built and tested** (the NetCom adapters are not).
   - Fields (section 4, "Fields"): `RowFields` (the cached `FieldInfo` scan, the field order sorted by name, the parameterless constructor check), `[NotSynced]` and `SyncedField<TRow, TValue>`, **built and tested**.
   - Values as bytes (section 4): the type `switch` and `IValueSerializer<T>`, tested by writing a value and reading it back. Exact byte layouts wait for the byte-level proposal (section 12). Waits for NetCom to be in the project (its `Converter`; section 12, Open).
 - **Not finalized yet:** the list classes (`RowStore`, `MasterList`, `LocalList`; their split is decided in section 5, their methods wait for core topic 4), `Add` / `Remove` / `SetValue`, lookups, order, messages, Routers, actions and the toggle group.
