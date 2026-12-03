@@ -7,8 +7,8 @@ namespace ModularSyncedList.Demo
     // One row on a server and on two clients, all in one scene. Press Play and change values.
     // Rows can also be edited in the inspector while playing.
     //
-    // Real module code: [NotSynced], RowFields, SyncedField and the transport interfaces.
-    // Demo stand-ins: the network, the bytes and the sending (the list classes aren't built yet).
+    // Real module code: [NotSynced], RowFields, SyncedField, ValueSerializers and the transport interfaces.
+    // Demo stand-ins: the network, the messages and the sending (the list classes aren't built yet).
     public class SyncedRowDemo : MonoBehaviour
     {
         // Real field handles, as a list implementation declares them.
@@ -35,6 +35,8 @@ namespace ModularSyncedList.Demo
 
         private void Start()
         {
+            ValueSerializers.CheckRowType(typeof(DemoRow));
+
             // A client that connects gets all synced values.
             network.Connected += id =>
             {

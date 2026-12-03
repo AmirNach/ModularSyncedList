@@ -1,6 +1,6 @@
 # Building ModularSyncedList, step by step
 
-Last updated: Dec 2, 2026
+Last updated: Dec 3, 2026
 
 **What we are building:** a list that lives on a server. When the server changes it, every connected client sees the change.
 
@@ -19,7 +19,7 @@ Last updated: Dec 2, 2026
 | --- | --- | --- | --- |
 | 0 | Project setup | Ariel | Done |
 | 1 | Fields | Ariel | Done. Tests pass in Unity |
-| 2 | Values as bytes | Ariel / Amir | Waiting: NetCom must be in the project |
+| 2 | Values as bytes | Ariel / Amir | Done. Tests pass in Unity |
 | 3 | Transport and fake network | Amir | Done. Tests pass in Unity |
 | 4 | RowStore | Ariel | Waiting: methods not designed |
 | 5 | MasterList and LocalList | Ariel | Waiting: methods not designed |
@@ -47,7 +47,7 @@ A *field* is one value in a row, such as `IsPinned`. A *field handle* is an obje
 
 **See it work:** open `Assets/SyncedRowDemo/SyncedRowDemo.unity` and press Play.
 
-## Step 2: Values as bytes
+## Step 2: Values as bytes (done)
 
 **Build:** one place that turns a field's value into bytes and back, and `IValueSerializer<T>` for custom types.
 

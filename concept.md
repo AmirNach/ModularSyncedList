@@ -1,6 +1,6 @@
 # Modular Synced List: Concept
 
-Last updated: Dec 2, 2026 · Status: design in progress; first code for finalized topics (section 13)
+Last updated: Dec 3, 2026 · Status: design in progress; first code for finalized topics (section 13)
 
 This document is the single source of truth for the Modular Synced List design. Everyone working on the project, people and AI assistants alike, reads it before design or code work and updates it when a decision is made. Sections marked **Open** or **Parked** are not decided; everything else is.
 
@@ -23,7 +23,7 @@ This document is the single source of truth for the Modular Synced List design. 
 - Each list implementation lives in its own folder outside the module, with its own assembly that references the module (e.g. `Assets/DetectionQueue/DetectionQueue.asmdef`). The module never references a list implementation. No list implementation folder is created yet.
 - Tests don't ship with the module. They are a separate Edit Mode test assembly outside the module's folder (`Assets/ModularSyncedListTests/ModularSyncedListTests.asmdef`), so copying `Assets/ModularSyncedList/` into another project brings no tests.
 - The test assembly may use the module's `internal` members (`[assembly: InternalsVisibleTo("ModularSyncedListTests")]` in `Assets/ModularSyncedList/AssemblyInfo.cs`). This gives the tests access only; the module still never references the tests.
-- **NetCom isn't in this Unity project yet**, so `ModularSyncedList.asmdef` has no NetCom reference for now. It is added when NetCom is (section 12, Open).
+- **A temporary NetCom copy is in this Unity project** (Dec 3, 2026, decided by Amir): `Assets/NetComTemp/`, its own `NetCom` assembly, with stand-ins for the host types it needs. `ModularSyncedList.asmdef` references `NetCom`.
 - **Folders** (approved Dec 1, 2026):
 
 ```
@@ -573,8 +573,8 @@ One project's implementation, used as a test case for the module, **not** its bl
 - **How an outside system hands over a change** (section 6): an event, a delegate or a call. Opinion: a call on the server's list that takes the input, which an adapter script can connect to any event; it goes straight to the master list, not through actions.
 - **The module's `NetMessageID` value:** its name and number, and how a project whose own ids already use that number avoids a clash (NetCom only logs an error).
 - **UI binding:** whether the module owns the binding from rows to UI game objects, or only data and events.
-- **How NetCom gets into this Unity project** (found Dec 2, 2026): NetCom isn't in the project yet, and its reference copy has no `.asmdef`, while section 1 says the module assembly references NetCom's assembly. Needed before the NetCom adapters or values as bytes (`Converter`) can be written. Amir's topic (`WORK_SPLIT.md`, topic 8). Decided Dec 2, 2026 by Amir: NetCom gets an `.asmdef` (section 7). Still open: NetCom also needs the host project's `Core.Common.Utils` and Odin, plus types it uses without a namespace (`Timer`, `ObjectFinder`), and its assembly must be able to reference them.
-- **Field value serialization: the byte level** (Amir's proposal, not approved; updated Nov 30, 2026 to the reflection decision in section 4 and to use NetCom's `Converter`).
+- **How NetCom gets its host types in the team project:** here, a NetCom copy with stand-ins is in `Assets/NetComTemp/` (section 1). In the team project, the NetCom assembly must reference the real `Core.Common.Utils`, Odin, and the types it uses without a namespace (`Timer`, `ObjectFinder`).
+- **Field value serialization: the byte level** (approved by Amir and built for single values, Dec 3, 2026; the message part is not built; updated Nov 30, 2026 to the reflection decision in section 4 and to use NetCom's `Converter`).
   - **Bytes are written and read with NetCom's `Converter`** (its typed methods with `(byte[] data, ref int index)`), which is already reflection-free and garbage-less. The module writes no byte utility of its own. Strings use `Converter`'s format (UTF-16 with a 4-byte length).
   - **Messages:** the layouts are decided in section 7, "Message catalog". A full row (`RowsAdded`) writes every synced field in a fixed order; the receiver creates `new TRow()`, fills each field, then `Add`s it. The fixed order must be sorted (e.g. by name), because reflection's `GetFields` doesn't guarantee an order.
   - **Cost accepted:** reading a field name allocates a small `string` per field per message (looking fields up by raw bytes would avoid it, later and inside the module).
@@ -623,7 +623,7 @@ These apply to everyone working on the design, including AI assistants.
   - Layout (section 1): the module and test assemblies and the folders.
   - Transport (section 7, "Transport"): `IServerTransport`, `IClientTransport` and the loopback transport, **built and tested** (the NetCom adapters are not).
   - Fields (section 4, "Fields"): `RowFields` (the cached `FieldInfo` scan, the field order sorted by name, the parameterless constructor check), `[NotSynced]` and `SyncedField<TRow, TValue>`, **built and tested**.
-  - Values as bytes (section 4): the type `switch` and `IValueSerializer<T>`, tested by writing a value and reading it back. Exact byte layouts wait for the byte-level proposal (section 12). Waits for NetCom to be in the project (its `Converter`; section 12, Open).
+  - Values as bytes (section 4): `ValueSerializers`, `IValueSerializer<T>`, `PayloadWriter` and `PayloadReader`, **built and tested**. Built in for now: `bool`, `int`, `long`, `float`, `double`, `string`, `Vector3` and enums that fit in an `int`. A null string is read back as `""`, as in NetCom.
 - **Not finalized yet:** the list classes (`RowStore`, `MasterList`, `LocalList`; their split is decided in section 5, their methods wait for core topic 4), `Add` / `Remove` / `SetValue`, lookups, order, messages, Routers, actions and the toggle group.
 - **Code comes with its tests** (Edit Mode, `Assets/ModularSyncedListTests/`), in the same commit as any change to this document it needs (section 14). If code shows the design is wrong or missing something, stop, fix it here first, then continue.
 - Each person writes code only in their own area (`WORK_SPLIT.md`).

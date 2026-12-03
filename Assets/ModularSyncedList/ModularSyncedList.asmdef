@@ -1,7 +1,9 @@
 {
     "name": "ModularSyncedList",
     "rootNamespace": "ModularSyncedList",
-    "references": [],
+    "references": [
+        "NetCom"
+    ],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,

@@ -22,9 +22,9 @@ The team's networking library is **NetCom** (namespace `NetCom`). The module use
 
 - **Never change NetCom's behavior.** Don't change its functions, their names or parameters, its classes, its message format, or anything about how it works; don't fork, patch or replace it. The module adapts to NetCom, never the other way round.
   - **Why:** the module will later be used in another project that already has its own NetCom. Anything that relies on a changed NetCom would break there.
-  - **Only minor additions are okay:** a new value in an enum (e.g. `NetMessageID` for the module's envelope) or an `.asmdef`, which change no behavior. Each one must be easy to repeat in the other project's NetCom, so list every addition here. None made yet.
+  - **Only minor additions are okay:** a new value in an enum (e.g. `NetMessageID` for the module's envelope) or an `.asmdef`, which change no behavior. Each one must be easy to repeat in the other project's NetCom, so list every addition here: `NetCom.asmdef` (Dec 3, 2026).
   - If something seems to need more than that, stop and ask the user. `.claude/settings.json` denies Claude file edits to any `NetworkCommunication` folder; don't remove that rule.
-- A temporary local copy of NetCom for trials may exist in `Assets/NetComTemp/` (not in git). The same rule applies to its `Runtime/` files.
+- A temporary copy of NetCom is in `Assets/NetComTemp/` (in git since Dec 3, 2026, decided by Amir). `HostStubs/` holds small stand-ins for host-project types NetCom needs. The same rule applies to its `Runtime/` files.
 - What the module relies on:
   - Messages are `NetMessage` subclasses marked `[MessageID(uint)]`. Every message starts with that 4-byte id, and ids are global across the project.
   - Server: `NetworkServerManager`: `SendReliable(msg, IPEndPoint)`, `Subscribe<T>(Action<T, IPEndPoint>)` (gives the sender), `OnClientConnect`, and `OnClientDisconnectNew` (the client's end point; `OnClientDisconnect` gives the server's local end point).
