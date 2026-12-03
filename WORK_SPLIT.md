@@ -58,7 +58,9 @@ Details in `concept.md` §4 ("Shared bookkeeping", "Field entries") and §5 ("Th
 2. **The declaration message:** Ariel agrees with your `Declare` with `Request`'s layout, plus a saved/unsaved flag. The action sends it, never `SetValue` / `Remove`. Please confirm and add it to the catalog.
 3. **`FieldChanged` is typed per field** (`list.ListenTo(handle, listener)`), with no general event. Outside systems never touch module types: the list implementation relays what they need as its own plain C# events. This fits your "Action events" and "outside systems stay separate".
 4. **`LocalList.SetValue` / `Remove`** change only that client and never send. `LocalList` has no `Add`. Its `internal` `Apply...` methods are what your client Router calls.
-5. **New term in §2:** "Field entry".
+5. **New terms in §2:** "Field entry", "`SyncedListView` / `SyncedRowBindings`".
+6. **Your §12 item "UI binding" is decided** (Ariel, with the team leader's suggestion): optional module components in a new `UI/` folder (`concept.md` §1, §5, "UI binding"). Display only: a click goes through an action.
+7. **The list events** (§5, "The list methods"): `RowAdded(key)`, `RowRemoved(key, row)`, `OrderChanged(order)`, each raised last. `Add` copies the row, so no row reference leaves the module, and `Add` / `SetValue` throw on `null`.
 
 ### Amir's next topic: actions, end to end, step by step
 
@@ -103,7 +105,7 @@ Details in `concept.md` §4 ("Shared bookkeeping", "Field entries") and §5 ("Th
 
 Topics still to discuss before coding (topic 1, layout, and topic 2, fields, are decided and in `concept.md`):
 3. **Done (Dec 2, 2026).** One list class for both sides: decided in `concept.md` §5, "The three list classes": a shared `RowStore<TRow>` owned by `MasterList<TRow>` (server) and `LocalList<TRow>` (client); only `MasterList` creates keys, and a client takes them from `RowsAdded`.
-4. `Add` / `Remove` / `SetValue` and the events they raise. **Partly decided (Dec 3, 2026):** the list methods, typed `FieldChanged`, field entries, listeners never call `SetValue` (`concept.md` §4, §5). Still open: row added / removed / order events, and the row object after `Add`. The client "accept this change?" check is parked with level 2.
+4. **Done (Dec 3, 2026).** `Add` / `Remove` / `SetValue` and the events they raise: the list methods, typed `FieldChanged`, field entries, row and order events, copy on `Add`, and the optional UI binding components (`concept.md` §4, §5). The client "accept this change?" check is parked with level 2.
 5. Lookups: declaring them, `Find`, empty sets.
 6. Order: the compare function, when re-sorting happens, and the details of top N. (Partly decided Dec 1, 2026: rules are shared and sent, orders never are; `order` is kept up to date on both sides; rule changes while running. See `concept.md` §10, "Order".)
 7. Tests: what the first tests must prove.

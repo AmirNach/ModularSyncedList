@@ -35,6 +35,7 @@ Assets/ModularSyncedList/              ModularSyncedList.asmdef (references NetC
   Messages/     SyncedListMessage envelope, message types, payload writing and reading with Converter
   Transport/    IServerTransport, IClientTransport, the NetCom server and client adapters
   ToggleGroup/  toggle group and its UI
+  UI/           optional UI binding: SyncedListView, SyncedRowBindings, SyncedRowView (section 5; added Dec 3, 2026)
 
 Assets/ModularSyncedListTests/         ModularSyncedListTests.asmdef (Edit Mode tests)
   Loopback/     the loopback transport (test-only, so it doesn't ship)
@@ -59,6 +60,7 @@ Assets/ModularSyncedListTests/         ModularSyncedListTests.asmdef (Edit Mode 
 | Field handle | A typed handle to one field, `SyncedField<TRow, TValue>` (e.g. `SyncedField<DetectionRowData, bool>` for `IsPinned`), declared once by the list implementation. Module calls that name a field take its handle, so a value of the wrong type, or a handle of another row class, doesn't compile |
 | `RowFields` | The module's cached scan of one row class: `ByName` (`Dictionary<string, FieldInfo>`) and `InOrder` (the same fields sorted by name). One per row type, built the first time it's asked for. Module-only (`internal`) |
 | Field entry | The module's typed helper for one synced field, `FieldEntry<TRow, TValue>`, built by reflection once at startup for every synced field. It reads or writes the field's value as bytes and calls the typed `SetValue`, so received values are never boxed. Module-only (`internal`) |
+| `SyncedListView` / `SyncedRowBindings` | The module's optional UI components: one creates, removes and orders a list's row objects; the other is a per-row table of which field each UI object shows. Display only (section 5, "UI binding") |
 | `[NotSynced]` | An attribute a list implementation puts on a public field of a row class to keep it out of syncing (e.g. a client-only animation value) |
 | Value serializer | Writes and reads one value type as bytes (`IValueSerializer<T>`). The module has built-ins for common types; a list implementation registers its own for custom types |
 | Client declaration | A local client action: done at once by that client only, then reported to the server without waiting. Other clients never perform it. Either **saved** or **unsaved** |
@@ -231,19 +233,47 @@ public class LocalList<TRow>
 - **Sending:** only `MasterList` sends changes (right away, section 7). `LocalList` applies what the server sends and sends nothing back, so a client can't echo a change and start a loop.
 - **Why three classes, not one with server and client branches:** client code can't reach server-only parts (`nextKey`, `keysForNewClients`), so that mistake doesn't compile.
 
-### The list methods (core topic 4, partly decided Dec 3, 2026)
+### The list methods (core topic 4, decided Dec 3, 2026)
 Each public method passes straight through to the list's private `RowStore`.
 - **`MasterList<TRow>` (server):**
-  - `int Add(TRow row)` creates the key (`nextKey++`), sends `RowsAdded` right away and returns the key.
+  - `int Add(TRow row)` creates the key (`nextKey++`), **copies** the row (below), sends `RowsAdded` right away and returns the key.
   - `Remove(int key)`, `SetValue(key, field, value)`: change the master list and send right away.
   - `GetValue(key, field)`, `Find(field, value)`, `ListenTo` / `StopListening`.
 - **`LocalList<TRow>` (client; the same API at every level):**
   - `SetValue(key, field, value)` and `Remove(int key)` change **only this client** and **never send**.
-  - `GetValue`, `Find`, the order, `ListenTo` / `StopListening`.
+  - `GetValue`, `Find`, `Order`, `IndexOf(key)`, `ListenTo` / `StopListening`.
   - `internal` `ApplyRowsAdded` / `ApplyFieldsChanged` / `ApplyRowsRemoved`, called only by the client Router.
   - **No `Add`:** only the server creates rows (keys).
 - **Reporting a declaration belongs to the action, not to `SetValue` / `Remove`.** Every declaration, saved or unsaved, is reported to the server once, by the action that made it (section 7, "Action events"). Its shape is the one of `Request` (`[actionId][rowKey][args]`) plus a saved/unsaved flag. The server stores only saved ones (level 2), raises the action event for all of them, and never sends a perform message to other clients for them.
-- **Still Open** (section 12): events for a row added, a row removed and an order change, and what happens to the row object after `Add`.
+- **No reference to a row inside the list ever leaves the module** (decided Dec 3, 2026), so every change goes through `SetValue`:
+  - `Add` **copies** every synced field of the given row into a new `TRow` (with the field entries: typed, no boxing). The caller's object is only a form it filled in; changing it later changes nothing in the list. Usual use: `masterList.Add(new DetectionRowData { EntityId = 42, Distance = 200 })`.
+  - `RowAdded` gives only the key; `GetValue` gives field values, never the row.
+  - The one exception is `RowRemoved`'s row, which is already out of the list.
+- **What "a row initialized with all values" means** (decided Dec 3, 2026): C# gives every field a value, so the module can't tell "0 on purpose" from "forgot it". What it enforces:
+  - `Add` and `SetValue` **throw on a `null` synced value** (a `string` or custom class left `null` can't be sent and breaks lookups).
+  - **Defaults belong in the row class**, in field initializers (e.g. `public float Distance = -1;`, `public string Name = "";`), so every new row starts valid.
+  - A **constructor with parameters** is the list implementation's option when it wants the compiler to require values. The parameterless constructor must still exist (section 4).
+- **Events** (decided Dec 3, 2026), the same on the server and the client, each raised **last**, after the lookups and the order are updated:
+  ```csharp
+  public event Action<int> RowAdded;                       // key only
+  public event Action<int, TRow> RowRemoved;               // key, and the row as it was
+  public event Action<IReadOnlyList<int>> OrderChanged;    // the keys, in order
+  // plus FieldChanged, typed per field (section 4, "Shared bookkeeping")
+  ```
+  - `RowAdded` is raised for rows created by the server, received in `RowsAdded`, and once per row of a full send. `RowRemoved` also for a client's own local `Remove`.
+  - **`OrderChanged` is raised once, and only if the order of keys actually changed:** a row added or removed (always), a field change that moved a row (10 → 1 is one event, not one per row pushed down), a rule change that re-sorted the list. How the module checks: for a field change, the row's new position against its old one; for a re-sort, the order against a copy taken before sorting, in a reused buffer (no allocation). A field change that moves no row raises nothing.
+  - `OrderChanged` passes the list's own `order` as `IReadOnlyList<int>`: no copy per event, and a listener can't change it. It is live: a listener that keeps it and reads it later sees the order of that moment; one that needs a snapshot copies it.
+  - Chosen over a per-row "row moved" event: the simplest, not the most optimized. A listener re-reads the whole order. Two changes in a row (e.g. the toggle group pinning row 5 and unpinning row 3) can raise two `OrderChanged`, each leaving the listener correct.
+  - **Order of events within one change:** add: `RowAdded`, then `OrderChanged`. Remove: `RowRemoved`, then `OrderChanged`. Field change: `FieldChanged`, then `OrderChanged`.
+
+### UI binding: an optional component (decided Dec 3, 2026, suggested by the team leader)
+Every list implementation would otherwise rewrite the same UI code (create a row object per row, keep it by key, destroy it, keep the objects in order, fill and update their fields). The module provides it as **optional** components in `UI/`. The module still works with only data and events; a list without UI, and the server, don't use them.
+- **`SyncedListView`** (on the list's UI object): references the list, the row prefab and the parent object. It creates a row object on `RowAdded`, destroys it on `RowRemoved`, and keeps the objects in order (sibling index from `OrderChanged`). Hiding rows a filter hides waits for core topic 6.
+- **`SyncedRowBindings`** (on the row prefab): a table, one line per field and the UI object that shows it (e.g. `Distance` → a text, format `{0} m`; `IsPinned` → a toggle). The field is picked from a dropdown filled from the row class's synced fields (`RowFields`). No code.
+- **Checked at startup:** the inspector stores a field as a name, so the compiler can't check it. When the scene starts the module checks every line and throws if the field is missing or the UI object can't show that type, as `SyncedField.Find` does.
+- **Display only:** a toggle in the table shows `IsPinned`. Clicking it goes through an action (request or declaration), never `SetValue`.
+- **Built-in ways to show common types:** text for numbers and strings, a toggle or show/hide for `bool`, a color for `Color`. For anything else (an icon picked by a value, an animation) a line points to a small script of the list implementation, deriving from a module base class `SyncedRowView<TRow>` with `Bind(handle, method)`: `Bind` calls the method once with the current value, then on every change of that row's field, and unsubscribes by itself when the row object is destroyed. The table uses the same `Bind`, so there is one mechanism.
+- The UI parts depend on Unity UI and TextMeshPro; they stay in `UI/`, and the core never references them.
 
 ### Server: `MasterList<TRow>` (one per list)
 ```csharp
@@ -608,12 +638,12 @@ One project's implementation, used as a test case for the module, **not** its bl
 - **How an outside system hands over a change** (section 6): an event, a delegate or a call. Opinion: a call on the server's list that takes the input, which an adapter script can connect to any event; it goes straight to the master list, not through actions.
 - **The module's `NetMessageID` value:** its name and number, and how a project whose own ids already use that number avoids a clash (NetCom only logs an error).
 - **UI binding:** whether the module owns the binding from rows to UI game objects, or only data and events.
+  - **Ariel, Dec 3, 2026: decided,** as optional module components (section 5, "UI binding: an optional component").
 - **How NetCom gets into this Unity project** (found Dec 2, 2026): NetCom isn't in the project yet, and its reference copy has no `.asmdef`, while section 1 says the module assembly references NetCom's assembly. Needed before the NetCom adapters or values as bytes (`Converter`) can be written. Amir's topic (`WORK_SPLIT.md`, topic 8). Decided Dec 2, 2026 by Amir: NetCom gets an `.asmdef` (section 7). Still open: NetCom also needs the host project's `Core.Common.Utils` and Odin, plus types it uses without a namespace (`Timer`, `ObjectFinder`), and its assembly must be able to reference them.
 - **Field value serialization: the byte level** (Amir's proposal, not approved; updated Nov 30, 2026 to the reflection decision in section 4 and to use NetCom's `Converter`).
   - **Bytes are written and read with NetCom's `Converter`** (its typed methods with `(byte[] data, ref int index)`), which is already reflection-free and garbage-less. The module writes no byte utility of its own. Strings use `Converter`'s format (UTF-16 with a 4-byte length).
   - **Messages:** the layouts are decided in section 7, "Message catalog". A full row (`RowsAdded`) writes every synced field in a fixed order; the receiver creates `new TRow()`, fills each field, then `Add`s it. The fixed order must be sorted (e.g. by name), because reflection's `GetFields` doesn't guarantee an order.
   - **Cost accepted:** reading a field name allocates a small `string` per field per message (looking fields up by raw bytes would avoid it, later and inside the module).
-- **The rest of the list methods** (core topic 4; section 5, "The list methods"): events for a row added, a row removed and an order change, and what happens to the row object after `Add` (the list keeps the caller's object, or a copy).
 - **Custom value types** (raised Dec 3, 2026, not decided): `SetValue`'s equality check and the lookups use `EqualityComparer<TValue>.Default`, which compares classes by reference, and a value object changed in place (`list.GetValue(5, Target).X = 10`) is never seen by the module: no event, no lookup update, no message. Opinion: custom field types are structs implementing `IEquatable<T>` (`GetValue` then returns a copy), checked at startup next to the serializer check.
 
 ### Left for implementation
@@ -662,7 +692,7 @@ These apply to everyone working on the design, including AI assistants.
   - Transport (section 7, "Transport"): `IServerTransport`, `IClientTransport` and the loopback transport, **built and tested** (the NetCom adapters are not).
   - Fields (section 4, "Fields"): `RowFields` (the cached `FieldInfo` scan, the field order sorted by name, the parameterless constructor check), `[NotSynced]` and `SyncedField<TRow, TValue>`, **built and tested**.
   - Values as bytes (section 4): the type `switch` and `IValueSerializer<T>`, tested by writing a value and reading it back. Exact byte layouts wait for the byte-level proposal (section 12). Waits for NetCom to be in the project (its `Converter`; section 12, Open).
-- **Not finalized yet:** the list classes (`RowStore`, `MasterList`, `LocalList`; their split is decided in section 5; their methods, typed `FieldChanged` and field entries are decided, but the row added / removed / order events and row ownership after `Add` are still Open), `Add` / `Remove` / `SetValue`, lookups, order, messages, Routers, actions and the toggle group.
+- **Not finalized yet:** the list classes (`RowStore`, `MasterList`, `LocalList`; their split, methods and events are decided in sections 4 and 5; they wait for lookups (core topic 5) and order rules (core topic 6)), the UI binding components, `Add` / `Remove` / `SetValue`, lookups, order, messages, Routers, actions and the toggle group.
 - **Code comes with its tests** (Edit Mode, `Assets/ModularSyncedListTests/`), in the same commit as any change to this document it needs (section 14). If code shows the design is wrong or missing something, stop, fix it here first, then continue.
 - Each person writes code only in their own area (`WORK_SPLIT.md`).
 
