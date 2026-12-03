@@ -30,7 +30,7 @@ The team's networking library is **NetCom** (namespace `NetCom`). The module use
   - Server: `NetworkServerManager`: `SendReliable(msg, IPEndPoint)`, `Subscribe<T>(Action<T, IPEndPoint>)` (gives the sender), `OnClientConnect`, and `OnClientDisconnectNew` (the client's end point; `OnClientDisconnect` gives the server's local end point).
   - Client: `NetworkClientManager` (`NetworkClientManagerNew` never starts its TCP connection): `SendReliable(msg)`, `Subscribe<T>(Action<T>)`, `OnTcpConnected` / `OnTcpDisconnected`. Subscribe in `Start`, after the managers' `Awake`.
   - Callbacks and connect/disconnect events arrive on Unity's main thread through `NetworkDispatcher`, which must already be in the scene.
-  - NetCom delivered back-to-back messages out of order in a trial. How the module handles it is **Open** (`concept.md` section 12).
+  - The module assumes NetCom delivers messages in order and loses none (`concept.md` section 7). An out-of-order trial result is kept under Parked in section 12.
 - Limits to design around (see `concept.md` section 7):
   - TCP data has no length framing. Each read is parsed as whole messages, and a message split across reads is dropped. Receive buffers are 2048 bytes on the server and 100000 on the client.
   - `NetMessage`'s default `ToBytes` / `ToMessage` use reflection. The module's envelope keeps NetCom's default `ToBytes` / `ToMessage`; NetCom's own reflection is accepted as is. (The module itself uses cached reflection for row fields; see `concept.md` section 4.)

@@ -1,6 +1,6 @@
 # Modular Synced List: Concept
 
-Last updated: Dec 2, 2026 · Status: design in progress; first code for finalized topics (section 13)
+Last updated: Dec 3, 2026 · Status: design in progress; first code for finalized topics (section 13)
 
 This document is the single source of truth for the Modular Synced List design. Everyone working on the project, people and AI assistants alike, reads it before design or code work and updates it when a decision is made. Sections marked **Open** or **Parked** are not decided; everything else is.
 
@@ -137,7 +137,7 @@ Assets/ModularSyncedListTests/         ModularSyncedListTests.asmdef (Edit Mode 
   ```
   - `Find` uses reflection **once, at startup**: it looks up the `FieldInfo` and checks that the field exists and really has type `TValue`. If not, it **throws when the scene starts**, not later when some rare line runs.
   - A handle holds only the field's name, its cached `FieldInfo` and its type.
-  - Every use is checked by the compiler, because the handle carries the value type and the row type (row type decided Dec 2, 2026 by Amir, without waiting for Ariel's confirmation):
+  - Every use is checked by the compiler, because the handle carries the value type and the row type (row type decided Dec 2, 2026 by Amir, confirmed Dec 3, 2026 by Ariel):
     ```csharp
     list.SetValue(5, DetectionFields.IsPinned, true);    // compiles
     list.SetValue(5, DetectionFields.IsPinned, 3.7f);    // doesn't compile: IsPinned is a SyncedField<DetectionRowData, bool>
@@ -264,6 +264,7 @@ Dictionary<TValue, HashSet<int>> lookup;  // for local search and the client's i
 - **Request = synced.** Anything that must happen on more than one client is a request, so every client that performs it does so on the same perform message (e.g. the detection queue's shared pin). The client chooses declaration or request; the server chooses the perform message's recipients, which can be only the requester.
 - An action's configuration controls only what a client can **send**, never what it accepts. Every client applies every change the server sends it.
 - **Unsaved declaration:** changes only the unsaved view. The server keeps nothing.
+  - **It may change row fields, at level 1 too** (decided Dec 3, 2026 by Ariel). E.g. "Pin" as a declaration pins the row only on that client. The change lasts until the server changes that field or the client reconnects. Level 1 means the server keeps nothing per client, not that every client always shows the server's values; nothing here has to survive a reconnect, so it isn't level 2.
 - **Saved declaration:** its effect must survive a reconnect, whatever it touches (a row field, a row state, the order). It carries either saved state (the server keeps the result) or a runtime rule (the server keeps the rule).
 - Each declaration is marked unsaved or saved by the list implementation when the action is defined. The same action (e.g. "sort by distance") can be either; it's the developer's choice.
 
@@ -378,7 +379,7 @@ void ReadFieldsChanged(byte[] p)
   - Found in a local trial over NetCom (Dec 1, 2026): the adapters must subscribe in `Start`, after the managers' `Awake`, and a `NetworkDispatcher` must already be in the scene (without one, no event arrived; adding one fixed it).
   - NetCom's default `ToBytes` writes every public field, constants included, throws on `null`, and reads an enum field back as `int`. So the envelope has no enum fields, no public constants, and `Payload` is never `null`.
   - All module traffic uses one envelope, `SyncedListMessage : NetMessage` (`ListId`, `Type`, `Payload` as `byte[]`). It keeps NetCom's default `ToBytes` / `ToMessage`; the module writes only the payload bytes, with `Converter`. NetCom's reflection is part of NetCom and accepted as is; the module adds no reflection on the networking side.
-- NetCom's TCP has no length framing: each read is parsed as whole messages, and a message split across two reads is dropped. Receive buffers are 2048 bytes on the server and 100000 on the client. **The module assumes NetCom doesn't lose messages** (decided Dec 1, 2026): it doesn't detect or recover from a lost or cut message. Messages are still kept small (the `FieldsChanged` size budget, "Message catalog") so a cut stays unlikely.
+- NetCom's TCP has no length framing: each read is parsed as whole messages, and a message split across two reads is dropped. Receive buffers are 2048 bytes on the server and 100000 on the client. **The module assumes NetCom doesn't lose messages** (decided Dec 1, 2026): it doesn't detect or recover from a lost or cut message. **It also assumes NetCom delivers messages in order** (decided Dec 3, 2026; section 12, Parked, "Messages out of order"). Messages are still kept small (the `FieldsChanged` size budget, "Message catalog") so a cut stays unlikely.
 - The module's core depends on no networking library. It talks to a **transport** (below). The NetCom adapters implement it and live in the module assembly, which references NetCom's assembly (section 1); an in-process loopback transport implements it for tests.
 
 ### Transport
@@ -562,11 +563,9 @@ One project's implementation, used as a test case for the module, **not** its bl
 - **Overriding a parameter the server matches on** (e.g. a client overrides EntityId, but the server's input handler matches on the master value). Two options: (a) the module forbids overrides on matched parameters by default; (b) overrides are allowed, and a client that can override a matched parameter doesn't receive the server's matched results; the server forwards it the input instead, and its own client input handler matches against its own values.
 - **A master row no client holds anymore:** keep it (so the input handler can still match it) or delete it.
 - **A client input handler skipping a row:** on reconnect the skip isn't replayed. Probably expressed either as "remove for me" (permanent) or as a standing rule (re-evaluated); the list implementation chooses.
-- **NetCom delivered messages out of order** (measured in a local trial, Dec 1, 2026; **for Ariel and Amir, core**): of 50 messages sent back to back by one client, all arrived, but several in the wrong order, and a `Join` was handled before its `Hello`. The cause isn't established; one candidate is `NetworkTcpServer` and `NetworkTcpClient` starting the next read before handing over the data of the current one, so two reads can be handled on two threads. This contradicts the transport's in-order promise (section 7, "Transport") and the reason given for sending right away (section 7, "Message catalog": TCP keeps the order). Sending right away makes back-to-back messages more common. Opinion: the adapters number each envelope per connection (`Seq`) and the receiver holds early arrivals until the gap is filled, so the promise holds and nothing above the transport changes.
 - **Action kinds in the inspector** besides "set a field to a value" (section 7, "Defining actions"): toggling a `bool` field by the toggle group's rule, removing the row, and an action that needs code (e.g. the vehicle action). Opinion: all three; the detection queue needs them.
 - **How an action's fields and its argument class fit together:** whether a "set a field" action needs a class at all, or its arguments are its fields. Opinion: no class when the arguments are exactly the fields.
 - **Where the client action profile says which list it is for,** and whether it is a `ScriptableObject` or a script on the client. Opinion: a `ScriptableObject`, one per list definition, dragged into the `SyncedListClient` component.
-- **A declaration that changes row fields at level 1.** A profile can make a field-changing action (e.g. "Pin") a declaration for one client. That client's value then differs from the master list, which is a per-client value: level 2, Parked. Opinion: at level 1 only actions that change no row field can be declarations, and the client Router says so at startup.
 - **The message that reports a declaration.** The catalog has only `DeclareFields` / `DeclareRemove` (saved, level 2). Opinion: a new client → server message `Declare` with the layout of `Request`.
 - **How clients learn that an action was performed.** `Performed` is raised on clients too, but a perform whose effect is only data is sent as `FieldsChanged`, which doesn't name the action (section 7, "Message catalog"; **core**). Opinion: the server also sends `Perform` for every approved action, after its data messages, so a subscriber sees the updated row.
 - **`Perform` and side effects:** whether side effects (the vehicle action) are simply subscribers of `Performed`, and how the server picks one recipient. Opinion: yes, subscribers; the recipient is picked by the server's code for the action.
@@ -591,6 +590,7 @@ One project's implementation, used as a test case for the module, **not** its bl
   - Other level 2 gaps, also for later: how long reconnection data is kept after a disconnect (section 10), runtime rules storage (decided: name and values in client reconnection data, section 10 "Order"), and what a returning client gets back (recognizing it is decided: section 7, "Client identity").
 - **Saved declaration racing a server change during a crash:** the server clears a client's override as part of a change to all, and the client crashes before it can react and restore it, so after reconnect it shows the server's value. Rare; revisit after the project is done. Fix ideas: don't clear overrides on fields where the client may react, or have the client re-run its reactions over the full send on reconnect.
 - **Lost or cut messages** (set aside Dec 1, 2026; the module assumes NetCom doesn't lose messages): noticing a lost message and getting back in sync (e.g. a sequence number and `ResendAll`), the server's shared 2048-byte receive buffer, and how large a message or a burst can get before NetCom cuts it.
+- **Messages out of order** (set aside Dec 3, 2026 by Ariel, with Amir; **the module assumes NetCom delivers messages in order**, as it assumes none are lost). Kept as a note: in a local trial (Dec 1, 2026), of 50 messages sent back to back by one client, all arrived but several in the wrong order, and a `Join` was handled before its `Hello`. The cause wasn't established. Idea if it's ever needed: the adapters number each envelope per connection (`Seq`) and the receiver holds early arrivals.
 - Optimistic actions (act at once, roll back on rejection).
 - An explicit rejection message for requests.
 - Recording that an input didn't create a row because a matching row already existed.

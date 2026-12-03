@@ -44,6 +44,12 @@ Ariel decided how sort and filter rules work (`concept.md` §10, "Order"): **the
 4. **Actions topic:** a rule change is an action whose effect isn't a field change. Add it as a fourth case in step 8: a client requests "sort everyone by distance", the server checks it and decides all or some.
 5. **Level 2, for later:** a client that wants to keep its own rule after a rule change sent to all reacts with a saved declaration (the same as for fields), so a "declare rule" client → server message joins `DeclareFields` / `DeclareRemove` in the parked level 2 messages.
 
+### For Amir: Ariel's answers to your Dec 2 changes (Dec 3, 2026)
+
+1. **Declarations that change row fields at level 1: allowed.** An unsaved declaration may change a row field on that client (e.g. a local pin) until the server changes that field or the client reconnects. Level 1 means the server keeps nothing per client. Your Open item is closed; see `concept.md` §7, "Declarations and requests". No startup check in the client Router.
+2. **Messages out of order: set aside.** The module assumes NetCom delivers in order, as it assumes no loss. No `Seq` in the adapters. Your trial result is kept under Parked in §12.
+3. **Row type in the field handle: confirmed.** Items in Ariel's sections (4, 5, 8) wait for her answer before they're written as decided.
+
 ### Amir's next topic: actions, end to end, step by step
 
 `concept.md` says **what** actions are (§7, "Declarations and requests", "Requests", "Who receives a message") and has the messages for them (`Request`, `Perform`), but not **how a list implementation writes one** or what the server does when a request arrives. This is the biggest piece nobody has designed yet. Ariel is on core topic 3 (the list classes) meanwhile; nothing here waits for her. Work through the steps in order: each is a question with an opinion to start from. Each answer goes into `concept.md` §7 (or stays in §12 **Open**) through `/update-concept`. No code until actions are finalized (`concept.md` §13).
