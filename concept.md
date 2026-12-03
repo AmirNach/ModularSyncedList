@@ -58,6 +58,7 @@ Assets/ModularSyncedListTests/         ModularSyncedListTests.asmdef (Edit Mode 
 | Field | One public instance field of a row class that the module syncs (e.g. `IsPinned` on `DetectionRowData`). Every public instance field is synced unless marked `[NotSynced]`. The module finds a row type's fields with reflection, once, at startup (`RowFields`) |
 | Field handle | A typed handle to one field, `SyncedField<TRow, TValue>` (e.g. `SyncedField<DetectionRowData, bool>` for `IsPinned`), declared once by the list implementation. Module calls that name a field take its handle, so a value of the wrong type, or a handle of another row class, doesn't compile |
 | `RowFields` | The module's cached scan of one row class: `ByName` (`Dictionary<string, FieldInfo>`) and `InOrder` (the same fields sorted by name). One per row type, built the first time it's asked for. Module-only (`internal`) |
+| Field entry | The module's typed helper for one synced field, `FieldEntry<TRow, TValue>`, built by reflection once at startup for every synced field. It reads or writes the field's value as bytes and calls the typed `SetValue`, so received values are never boxed. Module-only (`internal`) |
 | `[NotSynced]` | An attribute a list implementation puts on a public field of a row class to keep it out of syncing (e.g. a client-only animation value) |
 | Value serializer | Writes and reads one value type as bytes (`IValueSerializer<T>`). The module has built-ins for common types; a list implementation registers its own for custom types |
 | Client declaration | A local client action: done at once by that client only, then reported to the server without waiting. Other clients never perform it. Either **saved** or **unsaved** |
@@ -155,6 +156,16 @@ Assets/ModularSyncedListTests/         ModularSyncedListTests.asmdef (Edit Mode 
 - Field types are never sent: server and clients build from the same project, so the list id gives the row type and the field name gives the field and its type.
 - A brand-new row from a full send (create, give row, join, reconnect) is filled through `FieldInfo` before it is added, since it isn't in the list yet. A partial update of an existing row is applied through the list's `SetValue`, so lookups, order and `FieldChanged` stay correct.
 - Bytes are written with NetCom's `Converter`; the message layout is Amir's proposal (section 12, "Field value serialization").
+- **Field entries: the typed bridge from bytes to `SetValue`** (decided Dec 3, 2026). A message names a field only by its name, so the type is found at runtime, but `SetValue<TValue>` and the typed listeners need it at compile time. When a list starts, the module builds one `FieldEntry<TRow, TValue>` per synced field in `RowFields.InOrder`, by reflection, once:
+  ```csharp
+  Type entryType = typeof(FieldEntry<,>).MakeGenericType(typeof(TRow), fieldInfo.FieldType);
+  entries[fieldInfo.Name] = (FieldEntry<TRow>)Activator.CreateInstance(entryType, fieldInfo);
+  ```
+  - All entries share the non-generic base `FieldEntry<TRow>` (`ReadAndSet(store, key, data, ref index)`), so the Router keeps them in one dictionary by name.
+  - Per message: `entries[name].ReadAndSet(...)`. Inside, the serializer reads a real `TValue` and calls the typed `store.SetValue`. No reflection and no boxing per message.
+  - Built for every synced field, whether or not the list implementation declared a handle for it. The list implementation writes nothing per field; a handle is only needed for fields it names in its own code.
+  - A missing serializer throws when the entry is built, at startup. An unknown name in a message is dropped, as before (section 7).
+  - The same entries write values when the server sends.
 
 ### Internal row key
 - Lesson from the detection queue: the detection id was both a displayed parameter and the server's dictionary key. Identity must not be row data.
@@ -167,7 +178,16 @@ Assets/ModularSyncedListTests/         ModularSyncedListTests.asmdef (Edit Mode 
 - Every change goes through the module (`Add`, `Remove`, `SetValue`), never by editing a row object directly, so lookups and order stay correct.
 - **`order` is always kept up to date, on the server and on every client** (decided Dec 1, 2026), by the same `Add` / `Remove` / `SetValue` code that keeps the lookups correct. One code path instead of a "does this side sort?" switch; the cost is a binary search and a move in a `List<int>` per change. The server's `order` follows the list's current rule (section 10, "Order").
 - Lookups map a parameter value to a `HashSet<int>` of keys, so a value can belong to one row or several. A lookup can be added on any field, including a `bool` (e.g. `Find(IsPinned, true)`).
-- `SetValue` raises `FieldChanged(key, field, old, new)` only when the value actually changes (principle 6), and only after the lookups are updated. It is shaped so an origin (local declaration, server perform, correction) can be added later.
+- `SetValue` raises `FieldChanged` only when the value actually changes (principle 6), and **last**: after the value is written and the lookups and order are updated, so a listener sees a fully correct list. It is shaped so an origin (local declaration, server perform, correction) can be added later.
+- **`FieldChanged` is typed, per field** (decided Dec 3, 2026). There is no general "any field changed" event, so nothing is boxed, only that field's listeners are called, and the compiler checks the listener's types:
+  ```csharp
+  list.ListenTo(DetectionFields.IsPinned, OnPinnedChanged);       // StopListening removes it
+  void OnPinnedChanged(int key, bool oldValue, bool newValue) { ... }
+  ```
+  - Any number of listeners per field, called in the order they subscribed.
+  - Inside `RowStore`: a `Dictionary<string, Delegate>` from field name to that field's listeners (`Delegate.Combine` / `Delegate.Remove`). Raising casts the entry back to `Action<int, TValue, TValue>`; the cast can't fail, because only `ListenTo<TValue>` writes there, with a handle of that exact `TValue`.
+- **Listeners only react** (UI, sounds, logs); **they never call `SetValue`** (decided Dec 3, 2026). Debug builds throw if one does. A change caused by another change is made by the action's code on the server (e.g. the toggle group unpinning other rows), and a client keeps its own value by declining an incoming change before it is applied (section 10, "A client reacting differently to a perform message"). So no listener-ordering rule or queue is needed.
+- **Outside systems never touch the module's types** (decided Dec 3, 2026). `ListenTo` is for list implementation code. The list implementation relays the changes outsiders need as plain C# events of its own, in a small class next to the list (e.g. `DetectionListEvents` with `event Action<int, bool, bool> PinnedChanged`), and picks which fields get one.
 - Sending to the server belongs to the action, never to a `FieldChanged` listener. A listener can't tell a server change from a local one, or which action caused it (principle 3).
 - One action can make several changes; they are sent and applied in order.
 
@@ -210,7 +230,20 @@ public class LocalList<TRow>
 - **Keys:** `RowStore.Add` never creates a key. `MasterList` takes `nextKey++`; a `LocalList` takes the key from the `RowsAdded` message. So row 7 is row 7 on the server and on every client, and a client can't create a key.
 - **Sending:** only `MasterList` sends changes (right away, section 7). `LocalList` applies what the server sends and sends nothing back, so a client can't echo a change and start a loop.
 - **Why three classes, not one with server and client branches:** client code can't reach server-only parts (`nextKey`, `keysForNewClients`), so that mistake doesn't compile.
-- Which methods `MasterList` and `LocalList` offer to a list implementation, and how they pass through to `RowStore`, is core topic 4.
+
+### The list methods (core topic 4, partly decided Dec 3, 2026)
+Each public method passes straight through to the list's private `RowStore`.
+- **`MasterList<TRow>` (server):**
+  - `int Add(TRow row)` creates the key (`nextKey++`), sends `RowsAdded` right away and returns the key.
+  - `Remove(int key)`, `SetValue(key, field, value)`: change the master list and send right away.
+  - `GetValue(key, field)`, `Find(field, value)`, `ListenTo` / `StopListening`.
+- **`LocalList<TRow>` (client; the same API at every level):**
+  - `SetValue(key, field, value)` and `Remove(int key)` change **only this client** and **never send**.
+  - `GetValue`, `Find`, the order, `ListenTo` / `StopListening`.
+  - `internal` `ApplyRowsAdded` / `ApplyFieldsChanged` / `ApplyRowsRemoved`, called only by the client Router.
+  - **No `Add`:** only the server creates rows (keys).
+- **Reporting a declaration belongs to the action, not to `SetValue` / `Remove`.** Every declaration, saved or unsaved, is reported to the server once, by the action that made it (section 7, "Action events"). Its shape is the one of `Request` (`[actionId][rowKey][args]`) plus a saved/unsaved flag. The server stores only saved ones (level 2), raises the action event for all of them, and never sends a perform message to other clients for them.
+- **Still Open** (section 12): events for a row added, a row removed and an order change, and what happens to the row object after `Add`.
 
 ### Server: `MasterList<TRow>` (one per list)
 ```csharp
@@ -362,6 +395,7 @@ void ReadFieldsChanged(byte[] p)
     }
 }
 ```
+- **Ariel, Dec 3, 2026:** the three lines that read the value (`FieldInfo`, `object value`, the untyped `SetValue`) are replaced by `entries[name].ReadAndSet(store, key, p, ref i)` (section 4, "Field entries"), so the value is never boxed and the typed listeners run. The message layout is unchanged.
 
 ### Client identity
 - The server identifies the sender from the network layer (the sender IP comes with every message), never from data the client writes into a message.
@@ -484,7 +518,7 @@ public interface IClientTransport
 - **Changing a rule while running:** a client requests an action whose effect is a rule change, not a field change. The server decides who it applies to, as for a field change:
   - **all clients:** it becomes the current rule and is sent to every client; a client joining later gets it before the rows.
   - **some clients:** it is stored as each one's own rule in client reconnection data (level 2; the rule's name and values, e.g. "max distance: on, 150") and sent only to them.
-- **A rule change sent to all clears every client's own stored rule** (last change wins), as a field change sent to all clears overrides. On the client, the list implementation decides whether to keep its own rule; to keep it, the client reacts with a saved declaration. The disconnect race is accepted, as for fields (section 12, Parked). Chosen over declaring "keep or accept" in the list definition: the server decides for everyone, and a client decides only for itself, by reacting.
+- **A rule change sent to all clears every client's own stored rule** (last change wins), as a field change sent to all clears overrides. On the client, the list implementation decides whether to keep its own rule; to keep it, the client declines the incoming rule change and sends a saved declaration (as for fields, "A client reacting differently to a perform message"). The disconnect race is accepted, as for fields (section 12, Parked). Chosen over declaring "keep or accept" in the list definition: the server decides for everyone, and a client decides only for itself, by reacting.
 - A client's **unsaved** local sort or filter is its own: it keeps or drops it when a rule changes, and nothing is sent.
 - A **rule changed** message (server → client: the rule's name and values, never an order) is to be added to the message catalog (section 7).
 - Not decided yet (core topic 6): when re-sorting happens (one row at a time or the whole list) and the details of top N.
@@ -517,6 +551,7 @@ public interface IClientTransport
 
 ### A client reacting differently to a perform message
 - A client's own conditions can decide not to apply a server change the same way as others. Example: the server sends "row 5 `IsPinned = false`" to all and clears overrides; client B keeps its pin locally and sends a saved declaration; the server sets B's override back. B's declaration is caused by the server's change, so it always arrives after it, and the final state matches what B shows.
+- **How B keeps its value** (decided Dec 3, 2026): B **declines the incoming change before it is applied**, not by reacting after it. B's list implementation is asked "accept this change?" for a change that comes from the server; it answers no and sends the saved declaration. Nothing changes on B, so no `FieldChanged` is raised and the UI never flickers. This is also why listeners never call `SetValue` (section 4, "Shared bookkeeping"). The shape of that check is **Parked** with level 2 (section 12).
 
 ### Reconnect flow
 1. The server recognizes the client (how: decided at implementation).
@@ -567,6 +602,7 @@ One project's implementation, used as a test case for the module, **not** its bl
 - **How an action's fields and its argument class fit together:** whether a "set a field" action needs a class at all, or its arguments are its fields. Opinion: no class when the arguments are exactly the fields.
 - **Where the client action profile says which list it is for,** and whether it is a `ScriptableObject` or a script on the client. Opinion: a `ScriptableObject`, one per list definition, dragged into the `SyncedListClient` component.
 - **The message that reports a declaration.** The catalog has only `DeclareFields` / `DeclareRemove` (saved, level 2). Opinion: a new client → server message `Declare` with the layout of `Request`.
+  - **Ariel, Dec 3, 2026: agreed, plus a saved/unsaved flag** (section 5, "The list methods"). The action sends it, never `SetValue` / `Remove`. Amir to confirm and add it to the catalog.
 - **How clients learn that an action was performed.** `Performed` is raised on clients too, but a perform whose effect is only data is sent as `FieldsChanged`, which doesn't name the action (section 7, "Message catalog"; **core**). Opinion: the server also sends `Perform` for every approved action, after its data messages, so a subscriber sees the updated row.
 - **`Perform` and side effects:** whether side effects (the vehicle action) are simply subscribers of `Performed`, and how the server picks one recipient. Opinion: yes, subscribers; the recipient is picked by the server's code for the action.
 - **How an outside system hands over a change** (section 6): an event, a delegate or a call. Opinion: a call on the server's list that takes the input, which an adapter script can connect to any event; it goes straight to the master list, not through actions.
@@ -577,7 +613,8 @@ One project's implementation, used as a test case for the module, **not** its bl
   - **Bytes are written and read with NetCom's `Converter`** (its typed methods with `(byte[] data, ref int index)`), which is already reflection-free and garbage-less. The module writes no byte utility of its own. Strings use `Converter`'s format (UTF-16 with a 4-byte length).
   - **Messages:** the layouts are decided in section 7, "Message catalog". A full row (`RowsAdded`) writes every synced field in a fixed order; the receiver creates `new TRow()`, fills each field, then `Add`s it. The fixed order must be sorted (e.g. by name), because reflection's `GetFields` doesn't guarantee an order.
   - **Cost accepted:** reading a field name allocates a small `string` per field per message (looking fields up by raw bytes would avoid it, later and inside the module).
-- **`FieldChanged` values** (topic 4): old and new values as `object` (boxing is accepted, section 4) or a typed event per handle.
+- **The rest of the list methods** (core topic 4; section 5, "The list methods"): events for a row added, a row removed and an order change, and what happens to the row object after `Add` (the list keeps the caller's object, or a copy).
+- **Custom value types** (raised Dec 3, 2026, not decided): `SetValue`'s equality check and the lookups use `EqualityComparer<TValue>.Default`, which compares classes by reference, and a value object changed in place (`list.GetValue(5, Target).X = 10`) is never seen by the module: no event, no lookup update, no message. Opinion: custom field types are structs implementing `IEquatable<T>` (`GetValue` then returns a copy), checked at startup next to the serializer check.
 
 ### Left for implementation
 - How a client gets a key for a row it creates (wait for the server, or a temporary key).
@@ -587,6 +624,7 @@ One project's implementation, used as a test case for the module, **not** its bl
 ### Parked
 - **Level 2** (section 10, "Levels"): per-client rows and per-client values, and with them `DeclareFields` / `DeclareRemove` (section 7, "Message catalog"), client reconnection data, the recipient API and groups. The first version builds level 1 only.
   - **How a list's level is known** (parked Dec 1, 2026; the first real list implementation has no client data to keep across a reconnect). It can't be checked at compile time, only at startup from the list definition. Saved declarations can be declared on actions, but "send to fewer than all clients" (give row, take row, a row created for some, a value sent to some) are calls in server code the definition can't see. Options: (1) a "per-client data" flag in the definition, and the server throws if a list without it calls a level 2 method (replaces "no manual setting" in section 10); (2) declare every "send to some" in the definition too, which needs the recipient API. Opinion: (1).
+  - **The "accept this change?" check** (parked Dec 3, 2026; the next list implementation has no client-specific data): how a client's list implementation declines an incoming server change (section 10, "A client reacting differently to a perform message"). Opinion when it's picked up: typed per field like `ListenTo` (`list.CheckIncoming(DetectionFields.IsPinned, KeepMyPin)` with `bool KeepMyPin(int key, bool currentValue, bool incomingValue)`), client only, only for changes from the server, one check per field (a second one throws), no check means accept.
   - Other level 2 gaps, also for later: how long reconnection data is kept after a disconnect (section 10), runtime rules storage (decided: name and values in client reconnection data, section 10 "Order"), and what a returning client gets back (recognizing it is decided: section 7, "Client identity").
 - **Saved declaration racing a server change during a crash:** the server clears a client's override as part of a change to all, and the client crashes before it can react and restore it, so after reconnect it shows the server's value. Rare; revisit after the project is done. Fix ideas: don't clear overrides on fields where the client may react, or have the client re-run its reactions over the full send on reconnect.
 - **Lost or cut messages** (set aside Dec 1, 2026; the module assumes NetCom doesn't lose messages): noticing a lost message and getting back in sync (e.g. a sequence number and `ResendAll`), the server's shared 2048-byte receive buffer, and how large a message or a burst can get before NetCom cuts it.
@@ -624,7 +662,7 @@ These apply to everyone working on the design, including AI assistants.
   - Transport (section 7, "Transport"): `IServerTransport`, `IClientTransport` and the loopback transport, **built and tested** (the NetCom adapters are not).
   - Fields (section 4, "Fields"): `RowFields` (the cached `FieldInfo` scan, the field order sorted by name, the parameterless constructor check), `[NotSynced]` and `SyncedField<TRow, TValue>`, **built and tested**.
   - Values as bytes (section 4): the type `switch` and `IValueSerializer<T>`, tested by writing a value and reading it back. Exact byte layouts wait for the byte-level proposal (section 12). Waits for NetCom to be in the project (its `Converter`; section 12, Open).
-- **Not finalized yet:** the list classes (`RowStore`, `MasterList`, `LocalList`; their split is decided in section 5, their methods wait for core topic 4), `Add` / `Remove` / `SetValue`, lookups, order, messages, Routers, actions and the toggle group.
+- **Not finalized yet:** the list classes (`RowStore`, `MasterList`, `LocalList`; their split is decided in section 5; their methods, typed `FieldChanged` and field entries are decided, but the row added / removed / order events and row ownership after `Add` are still Open), `Add` / `Remove` / `SetValue`, lookups, order, messages, Routers, actions and the toggle group.
 - **Code comes with its tests** (Edit Mode, `Assets/ModularSyncedListTests/`), in the same commit as any change to this document it needs (section 14). If code shows the design is wrong or missing something, stop, fix it here first, then continue.
 - Each person writes code only in their own area (`WORK_SPLIT.md`).
 

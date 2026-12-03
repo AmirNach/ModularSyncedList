@@ -1,6 +1,6 @@
 # Work split: Ariel and Amir
 
-Last updated: Dec 1, 2026
+Last updated: Dec 3, 2026
 
 How the two of us work on ModularSyncedList in parallel without getting in each other's way. `concept.md` is still the single source of truth for the design; this file only says who works on what.
 
@@ -50,6 +50,16 @@ Ariel decided how sort and filter rules work (`concept.md` §10, "Order"): **the
 2. **Messages out of order: set aside.** The module assumes NetCom delivers in order, as it assumes no loss. No `Seq` in the adapters. Your trial result is kept under Parked in §12.
 3. **Row type in the field handle: confirmed.** Items in Ariel's sections (4, 5, 8) wait for her answer before they're written as decided.
 
+### For Amir: Ariel's core topic 4 decisions that touch your side (Dec 3, 2026)
+
+Details in `concept.md` §4 ("Shared bookkeeping", "Field entries") and §5 ("The list methods").
+
+1. **Your `FieldsChanged` reading sketch (§7) changes, the layout doesn't.** The module builds a typed `FieldEntry<TRow, TValue>` per synced field at startup (reflection, once). The Router calls `entries[name].ReadAndSet(store, key, data, ref index)` instead of reading an `object` and calling an untyped `SetValue`. A note is under your sketch.
+2. **The declaration message:** Ariel agrees with your `Declare` with `Request`'s layout, plus a saved/unsaved flag. The action sends it, never `SetValue` / `Remove`. Please confirm and add it to the catalog.
+3. **`FieldChanged` is typed per field** (`list.ListenTo(handle, listener)`), with no general event. Outside systems never touch module types: the list implementation relays what they need as its own plain C# events. This fits your "Action events" and "outside systems stay separate".
+4. **`LocalList.SetValue` / `Remove`** change only that client and never send. `LocalList` has no `Add`. Its `internal` `Apply...` methods are what your client Router calls.
+5. **New term in §2:** "Field entry".
+
 ### Amir's next topic: actions, end to end, step by step
 
 `concept.md` says **what** actions are (§7, "Declarations and requests", "Requests", "Who receives a message") and has the messages for them (`Request`, `Perform`), but not **how a list implementation writes one** or what the server does when a request arrives. This is the biggest piece nobody has designed yet. Ariel is on core topic 3 (the list classes) meanwhile; nothing here waits for her. Work through the steps in order: each is a question with an opinion to start from. Each answer goes into `concept.md` §7 (or stays in §12 **Open**) through `/update-concept`. No code until actions are finalized (`concept.md` §13).
@@ -93,7 +103,7 @@ Ariel decided how sort and filter rules work (`concept.md` §10, "Order"): **the
 
 Topics still to discuss before coding (topic 1, layout, and topic 2, fields, are decided and in `concept.md`):
 3. **Done (Dec 2, 2026).** One list class for both sides: decided in `concept.md` §5, "The three list classes": a shared `RowStore<TRow>` owned by `MasterList<TRow>` (server) and `LocalList<TRow>` (client); only `MasterList` creates keys, and a client takes them from `RowsAdded`.
-4. `Add` / `Remove` / `SetValue` and the events they raise.
+4. `Add` / `Remove` / `SetValue` and the events they raise. **Partly decided (Dec 3, 2026):** the list methods, typed `FieldChanged`, field entries, listeners never call `SetValue` (`concept.md` §4, §5). Still open: row added / removed / order events, and the row object after `Add`. The client "accept this change?" check is parked with level 2.
 5. Lookups: declaring them, `Find`, empty sets.
 6. Order: the compare function, when re-sorting happens, and the details of top N. (Partly decided Dec 1, 2026: rules are shared and sent, orders never are; `order` is kept up to date on both sides; rule changes while running. See `concept.md` §10, "Order".)
 7. Tests: what the first tests must prove.
